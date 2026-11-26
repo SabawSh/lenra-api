@@ -12,8 +12,15 @@ type CacheEntry = {
 const store = new Map<string, CacheEntry>();
 const inflight = new Map<string, Promise<unknown>>();
 
-function entryKey(keyParts: string[] | undefined): string {
-  return (keyParts ?? []).join("\0");
+/**
+ * Cache key = keyParts + the call's arguments, like Next.js `unstable_cache`
+ * (which hashes the serialized arguments into the key). Without the arguments,
+ * every call shared one entry: e.g. countPartsForEpisode(ep1) returned the
+ * count of whichever episode was asked for first — ep1 then failed the
+ * curriculum-pool check (196 parts vs a cached 237) and its sections page 500'd.
+ */
+function entryKey(keyParts: string[] | undefined, args: readonly unknown[]): string {
+  return `${(keyParts ?? []).join("\0")}\u0001${JSON.stringify(args)}`;
 }
 
 export function unstable_cache<T extends (...args: never[]) => Promise<unknown>>(
@@ -24,9 +31,9 @@ export function unstable_cache<T extends (...args: never[]) => Promise<unknown>>
   const revalidateSec =
     options?.revalidate === false ? Number.POSITIVE_INFINITY : (options?.revalidate ?? 300);
   const tags = options?.tags ?? [];
-  const key = entryKey(keyParts);
 
   const wrapped = (async (...args: Parameters<T>) => {
+    const key = entryKey(keyParts, args);
     const now = Date.now();
     const hit = store.get(key);
     if (hit && hit.expiresAt > now) {
