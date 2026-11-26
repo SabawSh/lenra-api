@@ -26,9 +26,8 @@ export function getOnboardingSkill(level: OnboardingSkillLevel): number {
 export function getBootstrapSkillFromEnglishLevel(
   level: EnglishLevel | null | undefined,
 ): number {
-  if (level == null) return getOnboardingSkill("intermediate");
-  if (level === "beginner") return getOnboardingSkill("beginner");
-  if (level === "intermediate") return getOnboardingSkill("intermediate");
-  if (level === "advanced") return getOnboardingSkill("advanced");
+  // Same band-middle values as the persisted seed (constants.ts), so every
+  // level — not just three buckets — starts inside its own band.
+  if (level == null) return priorFromEnglishLevel(null);
   return priorFromEnglishLevel(level);
 }

@@ -93,11 +93,12 @@ export async function PATCH(req: Request) {
       contentPrefsJson: toJsonStringArray(filteredPrefs),
       dailyGoalMinutes,
     });
-    // Seed overall_skill only when still null — do not reset Adaptive Teacher progress.
-    const { seedOverallSkillFromOnboardingIfAbsent } = await import(
+    // The picker shows the measured level: only a different pick moves the
+    // skill (saving the daily goal or genres never resets progress).
+    const { applyChosenEnglishLevel } = await import(
       "@/lib/db/queries/userAdaptiveSkill"
     );
-    await seedOverallSkillFromOnboardingIfAbsent(user.id);
+    await applyChosenEnglishLevel(user.id, englishLevel as EnglishLevel);
   } else {
     return NextResponse.json({ ok: false, error: "Invalid section" }, { status: 400 });
   }

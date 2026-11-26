@@ -96,10 +96,13 @@ export async function updateSettings(
       contentPrefsJson,
       dailyGoalMinutes: data.dailyGoalMinutes,
     });
-    const { seedOverallSkillFromOnboardingIfAbsent } = await import(
+    const { applyChosenEnglishLevel } = await import(
       "@/lib/db/queries/userAdaptiveSkill"
     );
-    await seedOverallSkillFromOnboardingIfAbsent(session.userId);
+    await applyChosenEnglishLevel(
+      session.userId,
+      data.englishLevel as EnglishLevel,
+    );
   }
 
   revalidateTag("user", { expire: 0 });

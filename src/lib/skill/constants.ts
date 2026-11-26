@@ -19,13 +19,19 @@ export const SKILL_SECTION_MAX_DELTA = 5;
  */
 export const SAFE_DEFAULT_SKILL = 50;
 
-/** Cold-start priors for section EMA; onboarding buckets map to 25 / 50 / 75. */
+/**
+ * Starting skill for a self-reported level (onboarding, or a level picked in
+ * Settings): the middle of that level's band in `skillToDisplayLevel`
+ * (<30 / 30–45 / 45–60 / 60–75 / ≥75), so a learner who picks B2 starts at
+ * B2. The old 25 / 50 / 75 buckets put B2 at 50 (= B1) and C1 at the edge.
+ * Only seeds a skill that does not exist yet; measured skills are never moved.
+ */
 export const ENGLISH_LEVEL_SKILL_PRIOR: Record<EnglishLevel, number> = {
-  beginner: 25,
-  elementary: 25,
-  intermediate: 50,
-  upperIntermediate: 50,
-  advanced: 75,
+  beginner: 20,
+  elementary: 37,
+  intermediate: 52,
+  upperIntermediate: 67,
+  advanced: 82,
 };
 
 export function clampSkill(value: number): number {

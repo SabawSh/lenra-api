@@ -1,6 +1,11 @@
 import { pool } from "@/lib/db/connection";
 import { findUserEnglishLevelById } from "@/lib/db/queries/users";
 import { clampSkill, priorFromEnglishLevel } from "@/lib/skill/constants";
+import {
+  englishLevelForSkill,
+  SKILL_FOR_CHOSEN_LEVEL,
+} from "@/lib/skill/levelBands";
+import type { EnglishLevel } from "@/lib/db/queries/users";
 import type { UserId } from "@/types/schema";
 import type { ResultSetHeader, RowDataPacket } from "mysql2/promise";
 
@@ -309,4 +314,26 @@ export async function isAdaptiveSkillSectionApplied(
     [userId, sectionKey],
   );
   return rows.length > 0;
+}
+
+/**
+ * Settings "level" saved by the learner. The form also saves the daily goal
+ * and content preferences, so the skill is only touched when the chosen
+ * level differs from the measured one shown in the picker:
+ *   - no skill yet  → one-time onboarding seed (unchanged behaviour);
+ *   - same band     → nothing (saving other preferences never resets level);
+ *   - another band  → practice restarts from the middle of the chosen band.
+ */
+export async function applyChosenEnglishLevel(
+  userId: UserId,
+  level: EnglishLevel,
+): Promise<"seeded" | "unchanged" | "reset"> {
+  const existing = await findUserOverallSkill(userId);
+  if (existing == null) {
+    await seedOverallSkillFromOnboardingIfAbsent(userId);
+    return "seeded";
+  }
+  if (englishLevelForSkill(existing) === level) return "unchanged";
+  await setUserOverallSkill(userId, SKILL_FOR_CHOSEN_LEVEL[level]);
+  return "reset";
 }
