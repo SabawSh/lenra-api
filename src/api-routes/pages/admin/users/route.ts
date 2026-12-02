@@ -1,15 +1,22 @@
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth/getCurrentUser";
 import { isSiteMediaAdmin } from "@/lib/auth/siteAdmin";
-import { listUsersForAdmin } from "@/lib/db/queries/users";
+import { parseAdminUserSearchParams } from "@/lib/admin/userSearchParams";
+import { searchUsersForAdmin } from "@/lib/db/queries/users";
 
 export const runtime = "nodejs";
 
-export async function GET() {
+/**
+ * GET /api/pages/admin/users?q=&plan=&active=&suspended=&sort=&page=&pageSize=
+ * Returns { users, total, page, pageSize }.
+ */
+export async function GET(req: Request) {
   const user = await getCurrentUser();
   if (!user || !isSiteMediaAdmin(user)) {
     return NextResponse.json({ error: "forbidden" }, { status: 403 });
   }
-  const users = await listUsersForAdmin();
-  return NextResponse.json(JSON.parse(JSON.stringify({ users })));
+  const result = await searchUsersForAdmin(
+    parseAdminUserSearchParams(new URL(req.url).searchParams),
+  );
+  return NextResponse.json(JSON.parse(JSON.stringify(result)));
 }

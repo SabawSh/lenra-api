@@ -3,7 +3,7 @@
  * or the session cookie is invalid/expired.
  */
 import { withMysqlConnectionRetry } from "@/lib/db/withMysqlConnectionRetry";
-import { getUserById } from "@/lib/db/queries/users";
+import { getUserById, touchUserLastActive } from "@/lib/db/queries/users";
 import type { User } from "@/lib/db/queries/users";
 import type { UserId } from "@/types/schema";
 import { unstable_cache } from "next/cache";
@@ -11,6 +11,7 @@ import { cache } from "react";
 import { getApiRequest } from "./apiRequestContext";
 import { readSessionFromRequest } from "./readSessionFromRequest";
 import { readSessionFromCookies } from "./sessionCookie";
+import { isUserSuspended, shouldTouchLastActive } from "./lastActive";
 
 const getUserByIdCached = unstable_cache(
   async (userId: UserId): Promise<User | null> =>
@@ -27,17 +28,34 @@ async function loadUserForSession(userId: UserId): Promise<User | null> {
   return getUserByIdCached(userId);
 }
 
+/** Fire-and-forget, throttled `last_active` bump; never blocks or throws. */
+function recordActivity(user: User): void {
+  const now = new Date();
+  if (!shouldTouchLastActive(user.lastActive, now)) return;
+  user.lastActive = now;
+  void touchUserLastActive(user.id, now).catch((error: unknown) => {
+    console.warn("[getCurrentUser] last_active update failed", {
+      userId: user.id,
+      message: error instanceof Error ? error.message : String(error),
+    });
+  });
+}
+
 async function resolveCurrentUser(): Promise<User | null> {
   const apiRequest = getApiRequest();
-  if (apiRequest) {
-    const session = await readSessionFromRequest(apiRequest);
-    if (!session) return null;
-    return loadUserForSession(session.userId);
-  }
-
-  const session = await readSessionFromCookies();
+  const session = apiRequest
+    ? await readSessionFromRequest(apiRequest)
+    : await readSessionFromCookies();
   if (!session) return null;
-  return loadUserForSession(session.userId);
+
+  const user = await loadUserForSession(session.userId);
+  if (!user) return null;
+  // Suspended accounts behave as signed out. The row is re-read on every
+  // API request, so this takes effect immediately despite the stateless JWT.
+  if (isUserSuspended(user)) return null;
+
+  recordActivity(user);
+  return user;
 }
 
 /** Used by lenra-api (no React request cache). */

@@ -212,3 +212,56 @@ export async function grantDiscountSubscription(
   );
   return { subscriptionId, expiresAt };
 }
+
+export const ADMIN_EXTEND_MAX_DAYS = 3650;
+
+/**
+ * Admin: push the latest active subscription's expiry out by `days`.
+ * Returns the new expiry, or null when the user has no active plan.
+ */
+export async function adminExtendActiveSubscription(params: {
+  userId: UserId;
+  days: number;
+}): Promise<{ subscriptionId: string; expiresAt: Date } | null> {
+  if (!Number.isInteger(params.days) || params.days < 1 || params.days > ADMIN_EXTEND_MAX_DAYS) {
+    throw new Error(`days must be an integer between 1 and ${ADMIN_EXTEND_MAX_DAYS}`);
+  }
+  const [rows] = await pool.query<(RowDataPacket & { id: string; expires_at: Date | string })[]>(
+    `SELECT id, expires_at
+     FROM user_subscriptions
+     WHERE user_id = ?
+       AND status = 'active'
+       AND expires_at > UTC_TIMESTAMP(3)
+     ORDER BY expires_at DESC
+     LIMIT 1`,
+    [params.userId],
+  );
+  const row = rows[0];
+  if (!row) return null;
+  const expiresAt = new Date(
+    toDate(row.expires_at).getTime() + params.days * 24 * 60 * 60 * 1000,
+  );
+  await pool.query<ResultSetHeader>(
+    `UPDATE user_subscriptions SET expires_at = ? WHERE id = ?`,
+    [expiresAt, row.id],
+  );
+  return { subscriptionId: row.id, expiresAt };
+}
+
+/**
+ * Admin: cancel every currently active subscription. Returns how many rows
+ * changed (0 when there was no active plan).
+ */
+export async function adminCancelActiveSubscriptions(
+  userId: UserId,
+): Promise<number> {
+  const [result] = await pool.query<ResultSetHeader>(
+    `UPDATE user_subscriptions
+     SET status = 'cancelled'
+     WHERE user_id = ?
+       AND status = 'active'
+       AND expires_at > UTC_TIMESTAMP(3)`,
+    [userId],
+  );
+  return result.affectedRows;
+}

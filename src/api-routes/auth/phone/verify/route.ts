@@ -10,6 +10,7 @@ import {
 } from "@/lib/auth/pendingVerification";
 import { postAuthRedirectPath } from "@/lib/auth/postAuthRedirect";
 import { setSessionForUserOnResponse } from "@/lib/auth/setSessionForUser";
+import { isUserSuspended } from "@/lib/auth/lastActive";
 import { updateUserLastActiveNow } from "@/lib/db/queries/users";
 import type { JsonValue } from "@/types/json";
 import { NextResponse } from "next/server";
@@ -82,6 +83,9 @@ export async function POST(req: Request) {
     const user = await loginViaVerifiedPhone(phone, now);
     if (!user) {
       return NextResponse.json({ error: "user_not_found" }, { status: 500 });
+    }
+    if (isUserSuspended(user)) {
+      return NextResponse.json({ error: "account_suspended" }, { status: 403 });
     }
     await updateUserLastActiveNow(user.id);
     const clientNext =

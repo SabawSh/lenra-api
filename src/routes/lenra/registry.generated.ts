@@ -90,6 +90,16 @@ export const lenraRoutes: LenraRouteEntry[] = [
     load: () => import("../../api-routes/admin/user-plans/route.js"),
   },
   {
+    urlPattern: "/api/admin/users/:userId",
+    paramNames: ["userId"],
+    load: () => import("../../api-routes/admin/users/[userId]/route.js"),
+  },
+  {
+    urlPattern: "/api/admin/users/:userId/subscription",
+    paramNames: ["userId"],
+    load: () => import("../../api-routes/admin/users/[userId]/subscription/route.js"),
+  },
+  {
     urlPattern: "/api/attempts",
     paramNames: [],
     load: () => import("../../api-routes/attempts/route.js"),

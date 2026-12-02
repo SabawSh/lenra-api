@@ -24,6 +24,7 @@ import {
 import { parseCookieHeader } from "@/lib/auth/readSessionFromRequest";
 import { postAuthRedirectPath } from "@/lib/auth/postAuthRedirect";
 import { setSessionForUserOnResponse } from "@/lib/auth/setSessionForUser";
+import { isUserSuspended } from "@/lib/auth/lastActive";
 import { revalidateTag } from "next/cache";
 import { NextResponse } from "next/server";
 
@@ -130,6 +131,7 @@ export async function GET(req: Request) {
       }
 
       revalidateTag("user", { expire: 0 });
+      if (isUserSuspended(user)) return failureRedirect("account_suspended");
 
       const destination = postAuthRedirectPath(user, requestedNext, {
         pushPrompt: isNewUser,
@@ -187,6 +189,7 @@ export async function GET(req: Request) {
     });
 
     revalidateTag("user", { expire: 0 });
+    if (isUserSuspended(user)) return failureRedirect("account_suspended");
 
     const destination = postAuthRedirectPath(user, requestedNext, {
       pushPrompt: isNewUser,

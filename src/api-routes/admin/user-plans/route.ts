@@ -7,9 +7,12 @@ import {
   deleteUserById,
   getUserById,
   listUsersForAdmin,
+  searchUsersForAdmin,
   setUserSiteAdminFlag,
 } from "@/lib/db/queries/users";
 import { adminGrantUserSubscription } from "@/lib/db/queries/subscriptions";
+import { writeAdminAudit } from "@/lib/db/queries/adminAuditLog";
+import { parseAdminUserSearchParams } from "@/lib/admin/userSearchParams";
 import { isUserId } from "@/lib/db/userId";
 import { isBitpayPlanKey } from "@/lib/payments/plans";
 import type { BitpayPlanKey } from "@/lib/payments/plans";
@@ -51,8 +54,9 @@ async function assertAdmin() {
 }
 
 /**
- * GET  /api/admin/user-plans?q=...
- * Resolve a user from an id/email/phone/username for the admin UI.
+ * GET  /api/admin/user-plans?q=&plan=&active=&suspended=&sort=&page=
+ * Paginated, filtered user list ({ users, total, page, pageSize }).
+ * With `single=1` it resolves one user from an id/email/phone/username.
  *
  * POST /api/admin/user-plans
  * Body: { userId: string; planKey: 'monthly'|'every6Months'|'yearly' }
@@ -65,13 +69,16 @@ export async function GET(req: Request) {
 
   const url = new URL(req.url);
   const q = url.searchParams.get("q") ?? "";
-  if (q.trim()) {
+  // Legacy single-user lookup (kept for older clients).
+  if (q.trim() && url.searchParams.get("single") === "1") {
     const user = await resolveUserLookupTerm(q);
     return NextResponse.json({ ok: true, user });
   }
 
-  const users = await listUsersForAdmin({ limit: 100 });
-  return NextResponse.json({ ok: true, users });
+  const result = await searchUsersForAdmin(
+    parseAdminUserSearchParams(url.searchParams),
+  );
+  return NextResponse.json({ ok: true, ...result });
 }
 
 export async function POST(req: Request) {
@@ -112,6 +119,12 @@ export async function POST(req: Request) {
   }
 
   const expiresAt = await adminGrantUserSubscription({ userId, planKey });
+  await writeAdminAudit({
+    adminUserId: admin.user.id,
+    targetUserId: userId,
+    action: "plan.grant",
+    payload: { planKey, expiresAt },
+  });
   return NextResponse.json({ ok: true, expiresAt });
 }
 
@@ -149,6 +162,11 @@ export async function PATCH(req: Request) {
       if (!user) {
         return NextResponse.json({ error: "User not found" }, { status: 404 });
       }
+      await writeAdminAudit({
+        adminUserId: admin.user.id,
+        targetUserId: userIdRaw,
+        action: record.isAdmin ? "user.admin.grant" : "user.admin.revoke",
+      });
       return NextResponse.json({ ok: true, user });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -173,6 +191,7 @@ export async function PATCH(req: Request) {
   }
 
   try {
+    const before = await getUserById(userIdRaw);
     const user = await adminUpdateUserBasics({
       userId: userIdRaw,
       name,
@@ -183,6 +202,17 @@ export async function PATCH(req: Request) {
     if (!user) {
       return NextResponse.json({ error: "User not found" }, { status: 404 });
     }
+    await writeAdminAudit({
+      adminUserId: admin.user.id,
+      targetUserId: userIdRaw,
+      action: "user.edit",
+      payload: {
+        before: before
+          ? { name: before.name, username: before.username, email: before.email, phone: before.phone }
+          : null,
+        after: { name, username, email, phone },
+      },
+    });
     return NextResponse.json({ ok: true, user });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -201,10 +231,19 @@ export async function DELETE(req: Request) {
   }
 
   try {
+    const target = await getUserById(userId);
     const deleted = await deleteUserById(userId);
     if (!deleted) {
       return NextResponse.json({ error: "User not found" }, { status: 404 });
     }
+    await writeAdminAudit({
+      adminUserId: admin.user.id,
+      targetUserId: userId,
+      action: "user.delete",
+      payload: target
+        ? { name: target.name, username: target.username, email: target.email, phone: target.phone }
+        : undefined,
+    });
     return NextResponse.json({ ok: true });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

@@ -47,6 +47,7 @@ export interface UserRow extends RowDataPacket {
   legal_version: string | null;
   username: string | null;
   is_site_admin: number | boolean;
+  suspended_at: Date | null;
 }
 
 /** Application `User` shape (camelCase), compatible with former Prisma `User`. */
@@ -80,6 +81,8 @@ export type User = {
   legalVersion: string | null;
   username: string | null;
   isSiteAdmin: boolean;
+  /** Set by an admin; a suspended user is treated as signed out. */
+  suspendedAt: Date | null;
 };
 
 export type UserStreakSlice = Pick<
@@ -119,10 +122,12 @@ type SqlParam =
   | Buffer
   | null;
 
-let hasIsSiteAdminColumnCache: boolean | null = null;
+const usersColumnCache = new Map<string, boolean>();
 
-async function hasIsSiteAdminColumn(): Promise<boolean> {
-  if (hasIsSiteAdminColumnCache != null) return hasIsSiteAdminColumnCache;
+/** Optional `users` columns may not exist until their migration runs. */
+async function hasUsersColumn(column: string): Promise<boolean> {
+  const cached = usersColumnCache.get(column);
+  if (cached != null) return cached;
   type ColumnRow = RowDataPacket & { has_col: number };
   const [rows] = await pool.query<ColumnRow[]>(
     `
@@ -130,15 +135,26 @@ async function hasIsSiteAdminColumn(): Promise<boolean> {
       FROM information_schema.COLUMNS
       WHERE TABLE_SCHEMA = DATABASE()
         AND TABLE_NAME = 'users'
-        AND COLUMN_NAME = 'is_site_admin'
+        AND COLUMN_NAME = ?
     `,
+    [column],
   );
-  hasIsSiteAdminColumnCache = Number(rows[0]?.has_col ?? 0) > 0;
-  return hasIsSiteAdminColumnCache;
+  const has = Number(rows[0]?.has_col ?? 0) > 0;
+  usersColumnCache.set(column, has);
+  return has;
+}
+
+async function hasIsSiteAdminColumn(): Promise<boolean> {
+  return hasUsersColumn("is_site_admin");
+}
+
+export async function hasSuspendedAtColumn(): Promise<boolean> {
+  return hasUsersColumn("suspended_at");
 }
 
 async function allUserColumnsSql(): Promise<string> {
   const hasExplicitAdmin = await hasIsSiteAdminColumn();
+  const hasSuspended = await hasSuspendedAtColumn();
   return `
     id,
     email,
@@ -167,6 +183,7 @@ async function allUserColumnsSql(): Promise<string> {
     terms_accepted_at AS terms_accepted_at,
     privacy_accepted_at AS privacy_accepted_at,
     legal_version AS legal_version,
+    ${hasSuspended ? "suspended_at AS suspended_at," : "NULL AS suspended_at,"}
     username AS username
   `.replace(/\s+/g, " ");
 }
@@ -233,6 +250,7 @@ export function mapUserRowToUser(row: UserRow): User {
     legalVersion: row.legal_version,
     username: row.username,
     isSiteAdmin: Boolean(row.is_site_admin),
+    suspendedAt: row.suspended_at ?? null,
   };
 }
 
@@ -671,6 +689,33 @@ export async function updateUserLastActiveNow(
   return getUserById(userId);
 }
 
+/** Writes only `last_active`; callers throttle with `shouldTouchLastActive`. */
+export async function touchUserLastActive(
+  userId: UserId,
+  now: Date = new Date(),
+): Promise<void> {
+  await pool.execute<ResultSetHeader>(
+    `UPDATE users SET last_active = ? WHERE id = ?`,
+    [now, userId],
+  );
+}
+
+export async function setUserSuspended(
+  userId: UserId,
+  suspended: boolean,
+): Promise<User | null> {
+  if (!(await hasSuspendedAtColumn())) {
+    throw new Error(
+      "users.suspended_at is missing; run migration 20261202_users_suspended_at.sql first",
+    );
+  }
+  await pool.execute<ResultSetHeader>(
+    `UPDATE users SET suspended_at = ? WHERE id = ?`,
+    [suspended ? new Date() : null, userId],
+  );
+  return getUserById(userId);
+}
+
 export async function incrementUserTotalLearningTimeMs(
   userId: UserId,
   deltaMs: number,
@@ -761,6 +806,9 @@ export type AdminUserRow = Pick<
   | "createdAt"
   | "lastActive"
   | "onboardingCompletedAt"
+  | "xp"
+  | "totalLearningTimeMs"
+  | "suspendedAt"
 > & {
   isAdmin: boolean;
   isExplicitAdmin: boolean;
@@ -769,13 +817,64 @@ export type AdminUserRow = Pick<
   activePlanExpiresAt: Date | null;
 };
 
-export async function listUsersForAdmin(params?: {
+export const ADMIN_USER_PLAN_FILTERS = ["paid", "trial", "expired", "none"] as const;
+export type AdminUserPlanFilter = (typeof ADMIN_USER_PLAN_FILTERS)[number];
+export const ADMIN_USER_ACTIVE_FILTERS = ["7d", "30d", "inactive"] as const;
+export type AdminUserActiveFilter = (typeof ADMIN_USER_ACTIVE_FILTERS)[number];
+export const ADMIN_USER_SORTS = ["created", "last_active", "xp", "learning_time"] as const;
+export type AdminUserSort = (typeof ADMIN_USER_SORTS)[number];
+
+export type AdminUserSearchParams = {
+  /** Partial match on id, name, username, email or phone. */
   query?: string;
-  limit?: number;
-}): Promise<AdminUserRow[]> {
-  const rawQuery = params?.query?.trim() ?? "";
-  const limit = Math.max(1, Math.min(params?.limit ?? 50, 200));
+  plan?: AdminUserPlanFilter;
+  active?: AdminUserActiveFilter;
+  suspended?: boolean;
+  sort?: AdminUserSort;
+  /** 1-based. */
+  page?: number;
+  pageSize?: number;
+  /** Free-trial length used by `plan=trial|none`. */
+  trialDays?: number;
+};
+
+export type AdminUserSearchResult = {
+  users: AdminUserRow[];
+  total: number;
+  page: number;
+  pageSize: number;
+};
+
+const ACTIVE_SUB_SQL = `
+  EXISTS (
+    SELECT 1 FROM user_subscriptions us
+    WHERE us.user_id = users.id
+      AND us.status = 'active'
+      AND us.expires_at > UTC_TIMESTAMP(3)
+  )
+`;
+
+const ANY_SUB_SQL = `
+  EXISTS (SELECT 1 FROM user_subscriptions us WHERE us.user_id = users.id)
+`;
+
+const SORT_SQL: Record<AdminUserSort, string> = {
+  created: "created_at DESC",
+  last_active: "last_active IS NULL, last_active DESC",
+  xp: "xp DESC",
+  learning_time: "total_learning_time_ms DESC",
+};
+
+export async function searchUsersForAdmin(
+  params: AdminUserSearchParams = {},
+): Promise<AdminUserSearchResult> {
+  const rawQuery = params.query?.trim() ?? "";
+  const pageSize = Math.max(1, Math.min(Math.trunc(params.pageSize ?? 50), 200));
+  const page = Math.max(1, Math.trunc(params.page ?? 1));
+  const offset = (page - 1) * pageSize;
+  const trial = Math.max(0, Math.trunc(params.trialDays ?? 30));
   const hasExplicitAdmin = await hasIsSiteAdminColumn();
+  const hasSuspended = await hasSuspendedAtColumn();
 
   const where: string[] = [];
   const values: SqlParam[] = [];
@@ -792,61 +891,104 @@ export async function listUsersForAdmin(params?: {
     values.push(rawQuery, like, like, like, like);
   }
 
-  type R = Pick<
-    UserRow,
-    | "id"
-    | "name"
-    | "username"
-    | "email"
-    | "phone"
-    | "created_at"
-    | "last_active"
-    | "onboarding_completed_at"
-    | "is_site_admin"
-    | "active_plan_key"
-    | "active_plan_expires_at"
-  > &
-    RowDataPacket;
+  switch (params.plan) {
+    case "paid":
+      where.push(ACTIVE_SUB_SQL);
+      break;
+    case "trial":
+      where.push(`NOT ${ACTIVE_SUB_SQL}`);
+      where.push(`created_at > UTC_TIMESTAMP(3) - INTERVAL ${trial} DAY`);
+      break;
+    case "expired":
+      where.push(`NOT ${ACTIVE_SUB_SQL}`);
+      where.push(ANY_SUB_SQL);
+      break;
+    case "none":
+      where.push(`NOT ${ANY_SUB_SQL}`);
+      where.push(`created_at <= UTC_TIMESTAMP(3) - INTERVAL ${trial} DAY`);
+      break;
+  }
 
-  const [rows] = await pool.execute<R[]>(
-    `
-      SELECT
-        id,
-        name,
-        username,
-        email,
-        phone,
-        created_at,
-        last_active,
-        onboarding_completed_at,
-        ${hasExplicitAdmin ? "is_site_admin" : "0 AS is_site_admin"},
-        (
-          SELECT us.plan_key
-          FROM user_subscriptions us
-          WHERE us.user_id = users.id
-            AND us.status = 'active'
-            AND us.expires_at > UTC_TIMESTAMP(3)
-          ORDER BY us.expires_at DESC
-          LIMIT 1
-        ) AS active_plan_key,
-        (
-          SELECT us.expires_at
-          FROM user_subscriptions us
-          WHERE us.user_id = users.id
-            AND us.status = 'active'
-            AND us.expires_at > UTC_TIMESTAMP(3)
-          ORDER BY us.expires_at DESC
-          LIMIT 1
-        ) AS active_plan_expires_at
-      FROM users
-      ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}
-      ORDER BY created_at DESC
-      LIMIT ${limit}
-    `,
-    values,
-  );
+  switch (params.active) {
+    case "7d":
+      where.push("last_active >= UTC_TIMESTAMP(3) - INTERVAL 7 DAY");
+      break;
+    case "30d":
+      where.push("last_active >= UTC_TIMESTAMP(3) - INTERVAL 30 DAY");
+      break;
+    case "inactive":
+      where.push("(last_active IS NULL OR last_active < UTC_TIMESTAMP(3) - INTERVAL 30 DAY)");
+      break;
+  }
 
-  return rows.map((row) => {
+  if (params.suspended != null) {
+    if (hasSuspended) {
+      where.push(params.suspended ? "suspended_at IS NOT NULL" : "suspended_at IS NULL");
+    } else if (params.suspended) {
+      where.push("1 = 0");
+    }
+  }
+
+  const whereSql = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
+  const orderSql = SORT_SQL[params.sort ?? "created"] ?? SORT_SQL.created;
+
+  type R = RowDataPacket & {
+    id: UserId;
+    name: string | null;
+    username: string | null;
+    email: string | null;
+    phone: string | null;
+    created_at: Date;
+    last_active: Date | null;
+    onboarding_completed_at: Date | null;
+    xp: number;
+    total_learning_time_ms: number;
+    suspended_at: Date | null;
+    is_site_admin: number | boolean;
+    active_plan_key: string | null;
+    active_plan_expires_at: Date | null;
+  };
+
+  const [[countRows], [rows]] = await Promise.all([
+    pool.query<(RowDataPacket & { total: number })[]>(
+      `SELECT COUNT(*) AS total FROM users ${whereSql}`,
+      values,
+    ),
+    pool.query<R[]>(
+      `
+        SELECT
+          id, name, username, email, phone, created_at, last_active,
+          onboarding_completed_at, xp, total_learning_time_ms,
+          ${hasSuspended ? "suspended_at" : "NULL AS suspended_at"},
+          ${hasExplicitAdmin ? "is_site_admin" : "0 AS is_site_admin"},
+          (
+            SELECT us.plan_key
+            FROM user_subscriptions us
+            WHERE us.user_id = users.id
+              AND us.status = 'active'
+              AND us.expires_at > UTC_TIMESTAMP(3)
+            ORDER BY us.expires_at DESC
+            LIMIT 1
+          ) AS active_plan_key,
+          (
+            SELECT us.expires_at
+            FROM user_subscriptions us
+            WHERE us.user_id = users.id
+              AND us.status = 'active'
+              AND us.expires_at > UTC_TIMESTAMP(3)
+            ORDER BY us.expires_at DESC
+            LIMIT 1
+          ) AS active_plan_expires_at
+        FROM users
+        ${whereSql}
+        ORDER BY ${orderSql}, id ASC
+        LIMIT ${pageSize} OFFSET ${offset}
+      `,
+      values,
+    ),
+  ]);
+
+  const users = rows.map((row): AdminUserRow => {
     const isExplicitAdmin = Boolean(row.is_site_admin);
     const isLegacyAdmin = isSiteMediaAdmin({
       email: row.email,
@@ -862,6 +1004,9 @@ export async function listUsersForAdmin(params?: {
       createdAt: row.created_at,
       lastActive: row.last_active,
       onboardingCompletedAt: row.onboarding_completed_at,
+      xp: Number(row.xp ?? 0),
+      totalLearningTimeMs: Number(row.total_learning_time_ms ?? 0),
+      suspendedAt: row.suspended_at ?? null,
       isAdmin: isExplicitAdmin || isLegacyAdmin,
       isExplicitAdmin,
       isLegacyAdmin,
@@ -869,6 +1014,20 @@ export async function listUsersForAdmin(params?: {
       activePlanExpiresAt: row.active_plan_expires_at ?? null,
     };
   });
+
+  return { users, total: Number(countRows[0]?.total ?? 0), page, pageSize };
+}
+
+/** Back-compat wrapper: first page, newest first. */
+export async function listUsersForAdmin(params?: {
+  query?: string;
+  limit?: number;
+}): Promise<AdminUserRow[]> {
+  const result = await searchUsersForAdmin({
+    query: params?.query,
+    pageSize: params?.limit ?? 50,
+  });
+  return result.users;
 }
 
 export async function adminUpdateUserBasics(params: {

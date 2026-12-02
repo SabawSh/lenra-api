@@ -17,7 +17,8 @@ function toDate(value: Date | string | number): Date {
   return parsed;
 }
 
-function trialDays(): number {
+/** Free-trial length in days (`LEARNING_TRIAL_DAYS`, default 30). */
+export function trialDays(): number {
   const raw = process.env.LEARNING_TRIAL_DAYS?.trim();
   if (!raw) return DEFAULT_TRIAL_DAYS;
   const parsed = Number(raw);
