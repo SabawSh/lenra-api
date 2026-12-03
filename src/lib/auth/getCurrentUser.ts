@@ -4,6 +4,7 @@
  */
 import { withMysqlConnectionRetry } from "@/lib/db/withMysqlConnectionRetry";
 import { getUserById, touchUserLastActive } from "@/lib/db/queries/users";
+import { maybeRewardReferral } from "@/lib/db/queries/referrals";
 import type { User } from "@/lib/db/queries/users";
 import type { UserId } from "@/types/schema";
 import { unstable_cache } from "next/cache";
@@ -39,6 +40,9 @@ function recordActivity(user: User): void {
       message: error instanceof Error ? error.message : String(error),
     });
   });
+  // Invite a friend: reward once this (invited) learner qualifies. Uses the
+  // same 5-minute throttle; returns at once for users without a referral.
+  void maybeRewardReferral(user.id);
 }
 
 async function resolveCurrentUser(): Promise<User | null> {

@@ -4,12 +4,14 @@ import {
   type SignupMethod,
 } from "@/lib/acquisition/signupAttribution";
 import { parseCookieHeader } from "@/lib/auth/readSessionFromRequest";
+import { recordReferralAtSignup } from "@/lib/db/queries/referrals";
 import { recordSignupAttribution } from "@/lib/db/queries/userAcquisition";
 import type { NextResponse } from "next/server";
 
 /**
  * Call once, right after a new account is created: saves where the visitor
- * came from and clears the `lenra_acq` cookie. Never throws.
+ * came from, links an invite-a-friend referral, and clears the `lenra_acq`
+ * cookie. Never throws.
  */
 export async function recordSignupFromRequest(
   req: Request,
@@ -23,14 +25,16 @@ export async function recordSignupFromRequest(
   } catch {
     // A malformed cookie header must not block signup.
   }
-  await recordSignupAttribution(
-    userId,
-    buildSignupAttribution({
-      cookies,
-      userAgent: req.headers.get("user-agent"),
-      method,
-    }),
-  );
+  const attribution = buildSignupAttribution({
+    cookies,
+    userAgent: req.headers.get("user-agent"),
+    method,
+  });
+  await Promise.all([
+    recordSignupAttribution(userId, attribution),
+    // `?ref=` may be a learner's invite code (invite a friend).
+    recordReferralAtSignup(userId, attribution.refCode),
+  ]);
   if (cookies[ACQUISITION_COOKIE]) {
     res.cookies.set(ACQUISITION_COOKIE, "", { path: "/", maxAge: 0 });
   }

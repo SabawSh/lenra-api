@@ -141,6 +141,7 @@ export async function getAdminOverviewData(): Promise<AdminOverviewData> {
             FROM user_subscriptions us
             WHERE us.status = 'active'
               AND us.expires_at > UTC_TIMESTAMP(3)
+              AND us.source <> 'referral'
           ) AS active_paid_users,
           (
             SELECT COUNT(*)
@@ -152,6 +153,7 @@ export async function getAdminOverviewData(): Promise<AdminOverviewData> {
                 WHERE us.user_id = u.id
                   AND us.status = 'active'
                   AND us.expires_at > UTC_TIMESTAMP(3)
+                  AND us.source <> 'referral'
               )
           ) AS trial_users
       `,

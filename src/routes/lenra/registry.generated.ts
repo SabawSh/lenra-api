@@ -505,6 +505,16 @@ export const lenraRoutes: LenraRouteEntry[] = [
     load: () => import("../../api-routes/push/unsubscribe/route.js"),
   },
   {
+    urlPattern: "/api/referrals/code/:code",
+    paramNames: ["code"],
+    load: () => import("../../api-routes/referrals/code/[code]/route.js"),
+  },
+  {
+    urlPattern: "/api/referrals/me",
+    paramNames: [],
+    load: () => import("../../api-routes/referrals/me/route.js"),
+  },
+  {
     urlPattern: "/api/reminders",
     paramNames: [],
     load: () => import("../../api-routes/reminders/route.js"),
