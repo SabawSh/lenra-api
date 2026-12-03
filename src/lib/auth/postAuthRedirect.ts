@@ -40,6 +40,9 @@ function sanitizeNext(
 function onboardingPath(next: string | null | undefined, user: PostAuthUser): string {
   const destination = sanitizeNext(next, user);
   if (destination === defaultSignedInHomePath(user)) return "/onboarding";
+  // Already an onboarding path (e.g. legal acceptance passing its `next` back
+  // through here): keep it, don't nest it.
+  if (/^\/onboarding(\?|$)/.test(destination)) return destination;
   return `/onboarding?${new URLSearchParams({ next: destination }).toString()}`;
 }
 

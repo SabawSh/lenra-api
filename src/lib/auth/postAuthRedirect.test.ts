@@ -48,3 +48,9 @@ test("legal acceptance comes first and still keeps the page", () => {
     "/legal/accept?next=%2Fonboarding%3Fnext%3D%252Flearn%252Fmovie%252Fv%253Forder%253D2",
   );
 });
+
+test("an onboarding next (from legal acceptance) is not wrapped again", () => {
+  const onboardingNext = "/onboarding?next=%2Flearn%2Fmovie%2Fv%3Forder%3D2";
+  assert.equal(postAuthRedirectPath(user({}), onboardingNext), onboardingNext);
+  assert.equal(postAuthRedirectPath(user({}), "/onboarding"), "/onboarding");
+});
