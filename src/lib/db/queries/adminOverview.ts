@@ -1,4 +1,8 @@
 import { pool } from "@/lib/db/connection";
+import {
+  getSignupSourcesReport,
+  type AdminSignupSourceRow,
+} from "@/lib/db/queries/userAcquisition";
 import type { RowDataPacket } from "mysql2/promise";
 
 /**
@@ -48,6 +52,8 @@ export type AdminOverviewData = {
   kpis: AdminOverviewKpis;
   usersSeries: AdminUsersSeriesRow[];
   planBreakdown: AdminPlanBreakdownRow[];
+  /** Signups of the last 90 days by source; null until the migration runs. */
+  signupSources: AdminSignupSourceRow[] | null;
 };
 
 const SERIES_DAYS = 30;
@@ -108,6 +114,7 @@ export async function getAdminOverviewData(): Promise<AdminOverviewData> {
     [learnerRows],
     [minutesRows],
     [planRows],
+    signupSources,
   ] = await Promise.all([
     pool.query<KpiRow[]>(
       `
@@ -203,6 +210,13 @@ export async function getAdminOverviewData(): Promise<AdminOverviewData> {
         ORDER BY users DESC, plan_key ASC
       `,
     ),
+    getSignupSourcesReport().catch((err: unknown) => {
+      console.error(
+        "[admin overview] signup sources",
+        err instanceof Error ? err.message : String(err),
+      );
+      return null;
+    }),
   ]);
 
   const byDay = (rows: DayCountRow[]) =>
@@ -244,5 +258,6 @@ export async function getAdminOverviewData(): Promise<AdminOverviewData> {
       planKey: row.plan_key ?? "unknown",
       users: Number(row.users),
     })),
+    signupSources,
   };
 }

@@ -1,3 +1,4 @@
+import { recordSignupFromRequest } from "@/lib/acquisition/recordSignupFromRequest";
 import {
   GOOGLE_INTENT_COOKIE,
   GOOGLE_RETURN_COOKIE,
@@ -143,6 +144,7 @@ export async function GET(req: Request) {
         maxAge: 0,
       });
       await setSessionForUserOnResponse(res, user);
+      if (isNewUser) await recordSignupFromRequest(req, res, user.id, "google");
       return res;
     }
 
@@ -197,6 +199,7 @@ export async function GET(req: Request) {
     const res = NextResponse.redirect(oauthRedirect(req, destination));
     clearGoogleOAuthCookiesOnResponse(res, req);
     await setSessionForUserOnResponse(res, user);
+    if (isNewUser) await recordSignupFromRequest(req, res, user.id, "google");
     return res;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

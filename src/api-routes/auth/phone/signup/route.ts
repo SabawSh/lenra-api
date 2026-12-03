@@ -1,3 +1,4 @@
+import { recordSignupFromRequest } from "@/lib/acquisition/recordSignupFromRequest";
 import { registerViaVerifiedPhone } from "@/lib/auth/linking";
 import {
   PENDING_PHONE_COOKIE,
@@ -57,5 +58,6 @@ export async function POST(req: Request) {
     maxAge: 0,
   });
   await setSessionForUserOnResponse(response, registered.user);
+  await recordSignupFromRequest(req, response, registered.user.id, "phone");
   return response;
 }
