@@ -455,6 +455,11 @@ export const lenraRoutes: LenraRouteEntry[] = [
     load: () => import("../../api-routes/pages/series/[id]/[seasonId]/[episodeId]/sections/route.js"),
   },
   {
+    urlPattern: "/api/pages/try/:partId",
+    paramNames: ["partId"],
+    load: () => import("../../api-routes/pages/try/[partId]/route.js"),
+  },
+  {
     urlPattern: "/api/payments/bitpay/callback",
     paramNames: [],
     load: () => import("../../api-routes/payments/bitpay/callback/route.js"),

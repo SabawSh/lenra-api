@@ -20,7 +20,7 @@ function sanitizeNext(
   user: PostAuthUser,
 ): string {
   const n = typeof next === "string" ? next.trim() : "";
-  if (n.startsWith("/") && !n.startsWith("//")) {
+  if (n.startsWith("/") && !n.startsWith("//") && !n.startsWith("/\\")) {
     if (n === "/" || n === "/dashboard") {
       return defaultSignedInHomePath(user);
     }
@@ -33,6 +33,16 @@ function sanitizeNext(
  * Where to send the user immediately after sign-in (Google OAuth or phone OTP).
  * Legal acceptance is enforced before onboarding or the requested destination.
  */
+/**
+ * `/onboarding`, carrying the requested destination (e.g. the clip a visitor
+ * was trying on `/try/…`) so onboarding can finish there instead of at home.
+ */
+function onboardingPath(next: string | null | undefined, user: PostAuthUser): string {
+  const destination = sanitizeNext(next, user);
+  if (destination === defaultSignedInHomePath(user)) return "/onboarding";
+  return `/onboarding?${new URLSearchParams({ next: destination }).toString()}`;
+}
+
 export function postAuthRedirectPath(
   user: PostAuthUser,
   next?: string | null,
@@ -40,7 +50,7 @@ export function postAuthRedirectPath(
 ): string {
   const intendedAfterLegal = user.onboardingCompletedAt
     ? sanitizeNext(next, user)
-    : "/onboarding";
+    : onboardingPath(next, user);
 
   if (!hasAcceptedLatestLegal(user)) {
     const params = new URLSearchParams({ next: intendedAfterLegal });
@@ -51,10 +61,10 @@ export function postAuthRedirectPath(
   }
 
   if (!user.onboardingCompletedAt) {
-    return "/onboarding";
+    return onboardingPath(next, user);
   }
 
-  let path = sanitizeNext(next, user);
+  const path = sanitizeNext(next, user);
   if (!options?.pushPrompt) return path;
 
   const sep = path.includes("?") ? "&" : "?";
