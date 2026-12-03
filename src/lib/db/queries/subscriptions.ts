@@ -70,16 +70,33 @@ export type ActiveSubscription = {
   expiresAt: Date;
 };
 
+/**
+ * The plan the user is on right now (membership tier "premium"), or null.
+ *
+ * Only a plan that has already started counts: invite-a-friend gift days are
+ * queued after the free trial (`starts_at` in the future) and must not show
+ * Premium before then. `expiresAt` is the end of the whole chain, including
+ * plans queued after the current one (purchases and gifts stack end to end).
+ */
 export async function getActiveSubscription(
   userId: UserId,
 ): Promise<ActiveSubscription | null> {
   const [rows] = await pool.query<ActiveSubscriptionRow[]>(
-    `SELECT plan_key, expires_at
-     FROM user_subscriptions
-     WHERE user_id = ?
-       AND status = 'active'
-       AND expires_at > UTC_TIMESTAMP(3)
-     ORDER BY expires_at DESC
+    `SELECT
+       cur.plan_key,
+       (
+         SELECT MAX(chain.expires_at)
+         FROM user_subscriptions chain
+         WHERE chain.user_id = cur.user_id
+           AND chain.status = 'active'
+           AND chain.expires_at > UTC_TIMESTAMP(3)
+       ) AS expires_at
+     FROM user_subscriptions cur
+     WHERE cur.user_id = ?
+       AND cur.status = 'active'
+       AND cur.starts_at <= UTC_TIMESTAMP(3)
+       AND cur.expires_at > UTC_TIMESTAMP(3)
+     ORDER BY cur.expires_at DESC
      LIMIT 1`,
     [userId],
   );
