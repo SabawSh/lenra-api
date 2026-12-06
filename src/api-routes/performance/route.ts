@@ -13,6 +13,10 @@ import { awardClipPerformanceXp } from "@/lib/gamification/learningXp";
 import { clipXpAmount } from "@/lib/gamification/clipXp";
 import { calculatePerformance } from "@/lib/performance/calculatePerformance";
 import {
+  bestScoreAfterAttempt,
+  completedAtAfterAttempt,
+} from "@/lib/performance/partProgressAfterAttempt";
+import {
   aggregateSessionMetric,
   countSessionAttempts,
 } from "@/lib/performance/sessionAttempts";
@@ -43,7 +47,7 @@ type PerformanceBody = {
   raw: PerformanceRaw;
   /** Last clip of a section reached (e.g. skip) — unlocks section summary even at score 0. */
   sectionEndReach?: boolean;
-  /** User skipped the clip — force score 0 (do not keep a previous best). */
+  /** User skipped the clip — this attempt scores 0; an earlier solve is kept. */
   skipped?: boolean;
   /** Earlier atomic clips merged into the same learning unit (progress mirror only). */
   companionPartIds?: string[];
@@ -123,11 +127,11 @@ export async function POST(req: Request) {
     const wasAlreadyCompleted = Boolean(existing?.completedAt);
     const previousBestScore = existing?.bestScore ?? 0;
 
-    const bestScore = skipped
-      ? 0
-      : existing
-        ? Math.max(existing.bestScore, perf.score)
-        : perf.score;
+    const bestScore = bestScoreAfterAttempt({
+      previousBest: existing?.bestScore,
+      score: perf.score,
+      skipped: Boolean(skipped),
+    });
     const bestScoreImproved =
       !skipped && perf.score > 0 && bestScore > previousBestScore;
     const lastScore = skipped ? 0 : perf.score;
@@ -148,8 +152,9 @@ export async function POST(req: Request) {
         );
     const attempts = previousAttempts + sessionAttempts;
 
+    // A skip adds no measurement: keep the running averages from earlier attempts.
     const accuracy = skipped
-      ? 0
+      ? (existing?.accuracy ?? 0)
       : aggregateSessionMetric(
           existing?.accuracy ?? perf.accuracy,
           previousAttempts,
@@ -157,7 +162,7 @@ export async function POST(req: Request) {
           sessionAttempts,
         );
     const speed = skipped
-      ? 0
+      ? (existing?.speed ?? 0)
       : aggregateSessionMetric(
           existing?.speed ?? perf.speed,
           previousAttempts,
@@ -165,10 +170,12 @@ export async function POST(req: Request) {
           sessionAttempts,
         );
 
-    const completedAt =
-      perf.score > 0 || sectionEndReach
-        ? new Date()
-        : (existing?.completedAt ?? null);
+    const completedAt = completedAtAfterAttempt({
+      previousCompletedAt: existing?.completedAt,
+      score: perf.score,
+      sectionEndReach: Boolean(sectionEndReach),
+      now: new Date(),
+    });
 
     const rawSessionSection = Number(body.sessionSectionIndex);
     const rawVisibleUnitStep = Number(body.visibleUnitStep);
