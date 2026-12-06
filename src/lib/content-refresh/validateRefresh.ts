@@ -50,6 +50,12 @@ export async function buildContentRefreshValidation(
     ? "canonical_key AS canonicalKey"
     : "NULL AS canonicalKey";
 
+  // Soft-retired parts (replace import removed their canonical key) are not
+  // live content; counting them made publish verify report DB=N+1.
+  const activeOnly = (await columnExists("parts", "retired_at"))
+    ? " AND p.retired_at IS NULL"
+    : "";
+
   const [partRows] = await pool.execute<RowDataPacket[]>(
     `
     SELECT
@@ -57,8 +63,8 @@ export async function buildContentRefreshValidation(
       ${canonicalSelect},
       ${videoUrlSelect},
       ${hlsSelect}
-    FROM parts
-    WHERE episode_id = ?
+    FROM parts p
+    WHERE p.episode_id = ?${activeOnly}
     `,
     [episodeId],
   );
@@ -86,7 +92,7 @@ export async function buildContentRefreshValidation(
       FROM caption_translations ct
       INNER JOIN parts p ON p.id = ct.part_id
       WHERE ct.language = 'fa'
-        AND p.episode_id = ?
+        AND p.episode_id = ?${activeOnly}
       `,
       [episodeId],
     );
@@ -98,7 +104,7 @@ export async function buildContentRefreshValidation(
       FROM parts p
       LEFT JOIN caption_translations ct
         ON ct.part_id = p.id AND ct.language = 'fa'
-      WHERE p.episode_id = ?
+      WHERE p.episode_id = ?${activeOnly}
         AND ct.id IS NULL
       `,
       [episodeId],
@@ -121,7 +127,7 @@ export async function buildContentRefreshValidation(
       SELECT COUNT(*) AS c
       FROM part_vocabulary_occurrences pvo
       INNER JOIN parts p ON p.id = pvo.part_id
-      WHERE p.episode_id = ?
+      WHERE p.episode_id = ?${activeOnly}
       `,
       [episodeId],
     );
@@ -132,7 +138,7 @@ export async function buildContentRefreshValidation(
       SELECT COUNT(*) AS c
       FROM parts p
       LEFT JOIN part_vocabulary_occurrences pvo ON pvo.part_id = p.id
-      WHERE p.episode_id = ?
+      WHERE p.episode_id = ?${activeOnly}
         AND pvo.id IS NULL
       `,
       [episodeId],
@@ -155,7 +161,7 @@ export async function buildContentRefreshValidation(
       SELECT COUNT(*) AS c
       FROM part_grammar_occurrences pgo
       INNER JOIN parts p ON p.id = pgo.part_id
-      WHERE p.episode_id = ?
+      WHERE p.episode_id = ?${activeOnly}
       `,
       [episodeId],
     );
@@ -166,7 +172,7 @@ export async function buildContentRefreshValidation(
       SELECT COUNT(*) AS c
       FROM parts p
       LEFT JOIN part_grammar_occurrences pgo ON pgo.part_id = p.id
-      WHERE p.episode_id = ?
+      WHERE p.episode_id = ?${activeOnly}
         AND pgo.id IS NULL
       `,
       [episodeId],
