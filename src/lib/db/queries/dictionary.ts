@@ -116,31 +116,40 @@ function isBadFieldError(error: unknown): boolean {
   return row.code === "ER_BAD_FIELD_ERROR";
 }
 
+const DICTIONARY_ENTRY_COLUMN_SETS = [
+  DICTIONARY_ENTRY_COLUMNS_WITH_STATUS,
+  DICTIONARY_ENTRY_COLUMNS_WITH_SOURCE,
+  DICTIONARY_ENTRY_COLUMNS_SOURCE_NO_ENTRY_TYPE,
+  DICTIONARY_ENTRY_COLUMNS_MINIMAL,
+] as const;
+
+/**
+ * Index of the first column set this database accepts. The schema doesn't
+ * change at runtime, so after the first successful query we skip the sets
+ * that failed (e.g. `status`, which current schemas don't have) instead of
+ * paying a failed round-trip on every lookup.
+ */
+let entryColumnSetStart = 0;
+
 async function queryDictionaryEntryRow(
   whereClause: string,
   params: string[],
 ): Promise<DictionaryEntryRow | undefined> {
-  const columnSets = [
-    DICTIONARY_ENTRY_COLUMNS_WITH_STATUS,
-    DICTIONARY_ENTRY_COLUMNS_WITH_SOURCE,
-    DICTIONARY_ENTRY_COLUMNS_SOURCE_NO_ENTRY_TYPE,
-    DICTIONARY_ENTRY_COLUMNS_MINIMAL,
-  ];
-
   let lastError: unknown;
 
-  for (const columns of columnSets) {
+  for (let i = entryColumnSetStart; i < DICTIONARY_ENTRY_COLUMN_SETS.length; i++) {
     try {
       const [rows] = await pool.execute<DictionaryEntryRow[]>(
         `
         SELECT
-          ${columns}
+          ${DICTIONARY_ENTRY_COLUMN_SETS[i]}
         FROM dictionary_entries
         WHERE ${whereClause}
         LIMIT 1
         `,
         params,
       );
+      entryColumnSetStart = i;
       return rows[0];
     } catch (error) {
       lastError = error;
@@ -311,46 +320,73 @@ async function fetchSensesForEntry(
     .filter((sense): sense is DictionarySense => sense !== null);
 }
 
+/** A user id, or a pending lookup of one (so it can overlap the entry query). */
+type UserIdInput = string | null | undefined | PromiseLike<string | null | undefined>;
+
+type EntryWithSenses = {
+  entry: DictionaryEntryRow;
+  senses: DictionarySense[];
+  saved: boolean | undefined;
+};
+
+async function checkSavedByUser(
+  userId: UserIdInput,
+  entryId: string,
+): Promise<boolean | undefined> {
+  const resolvedUserId = await userId;
+  if (!resolvedUserId || !entryId) return undefined;
+  try {
+    return await isDictionaryEntrySavedByUser(resolvedUserId, entryId);
+  } catch (err) {
+    console.error(
+      "user_vocabulary saved check failed — run migrations/20250614_user_vocabulary.sql",
+      err,
+    );
+    return false;
+  }
+}
+
 async function fetchDictionaryEntryWithSenses(
   whereClause: string,
   params: string[],
-): Promise<
-  { entry: DictionaryEntryRow; senses: DictionarySense[] } | undefined
-> {
+  userId?: UserIdInput,
+): Promise<EntryWithSenses | undefined> {
   const entry = await queryDictionaryEntryRow(whereClause, params);
   if (!entry) {
     return undefined;
   }
 
-  const senses = await fetchSensesForEntry(entry.id);
-  return { entry, senses };
+  // Senses/examples and the saved check are independent — run them together.
+  const [senses, saved] = await Promise.all([
+    fetchSensesForEntry(entry.id),
+    checkSavedByUser(userId, entry.id),
+  ]);
+  return { entry, senses, saved };
 }
 
 async function fetchDictionaryEntryRow(
   lemma: string,
   language: string,
-): Promise<
-  { entry: DictionaryEntryRow; senses: DictionarySense[] } | undefined
-> {
-  return fetchDictionaryEntryWithSenses("lemma = ? AND language = ?", [
-    lemma,
-    language,
-  ]);
+  userId?: UserIdInput,
+): Promise<EntryWithSenses | undefined> {
+  return fetchDictionaryEntryWithSenses(
+    "lemma = ? AND language = ?",
+    [lemma, language],
+    userId,
+  );
 }
 
 async function fetchDictionaryEntryRowById(
   id: string,
-): Promise<
-  { entry: DictionaryEntryRow; senses: DictionarySense[] } | undefined
-> {
-  return fetchDictionaryEntryWithSenses("id = ?", [id]);
+  userId?: UserIdInput,
+): Promise<EntryWithSenses | undefined> {
+  return fetchDictionaryEntryWithSenses("id = ?", [id], userId);
 }
 
 async function fetchDictionaryEntryRowBySenseId(
   senseId: string,
-): Promise<
-  { entry: DictionaryEntryRow; senses: DictionarySense[] } | undefined
-> {
+  userId?: UserIdInput,
+): Promise<EntryWithSenses | undefined> {
   return fetchDictionaryEntryWithSenses(
     `id IN (
       SELECT dictionary_entry_id
@@ -358,6 +394,7 @@ async function fetchDictionaryEntryRowBySenseId(
       WHERE id = ?
     )`,
     [senseId],
+    userId,
   );
 }
 
@@ -460,7 +497,7 @@ function buildLookupResult(
 export async function lookupDictionaryWord(
   word: string,
   language = "en",
-  options?: { userId?: string | null },
+  options?: { userId?: UserIdInput },
 ): Promise<DictionaryLookupResult> {
   const normalized = normalizeLookupWord(word);
   if (!normalized) {
@@ -468,12 +505,12 @@ export async function lookupDictionaryWord(
   }
 
   const lemma = lemmatizeWord(normalized);
-  let result = await fetchDictionaryEntryRow(lemma, language);
+  let result = await fetchDictionaryEntryRow(lemma, language, options?.userId);
 
   if (!result) {
     await insertPendingDictionaryEntry(lemma, language);
     await enqueueDictionaryJob(lemma, language);
-    result = await fetchDictionaryEntryRow(lemma, language);
+    result = await fetchDictionaryEntryRow(lemma, language, options?.userId);
   }
 
   if (!result) {
@@ -487,37 +524,24 @@ export async function lookupDictionaryWord(
     };
   }
 
-  let saved: boolean | undefined;
-  if (options?.userId && result.entry.id) {
-    try {
-      saved = await isDictionaryEntrySavedByUser(options.userId, result.entry.id);
-    } catch (err) {
-      console.error(
-        "user_vocabulary saved check failed — run migrations/20250614_user_vocabulary.sql",
-        err,
-      );
-      saved = false;
-    }
-  }
-
   return buildLookupResult(
     result.entry,
     result.senses,
     normalized,
-    saved,
+    result.saved,
   );
 }
 
 export async function lookupDictionaryEntryById(
   id: string,
-  options?: { userId?: string | null; displayWord?: string },
+  options?: { userId?: UserIdInput; displayWord?: string },
 ): Promise<DictionaryLookupResult> {
   const trimmedId = id.trim();
   if (!trimmedId) {
     throw new Error("id query parameter is required");
   }
 
-  const result = await fetchDictionaryEntryRowById(trimmedId);
+  const result = await fetchDictionaryEntryRowById(trimmedId, options?.userId);
   if (!result) {
     throw new Error("Dictionary entry not found");
   }
@@ -527,37 +551,27 @@ export async function lookupDictionaryEntryById(
     result.entry.lemma.trim() ||
     trimmedId;
 
-  let saved: boolean | undefined;
-  if (options?.userId) {
-    try {
-      saved = await isDictionaryEntrySavedByUser(options.userId, result.entry.id);
-    } catch (err) {
-      console.error(
-        "user_vocabulary saved check failed — run migrations/20250614_user_vocabulary.sql",
-        err,
-      );
-      saved = false;
-    }
-  }
-
   return buildLookupResult(
     result.entry,
     result.senses,
     displayWord,
-    saved,
+    result.saved,
   );
 }
 
 export async function lookupDictionaryEntryBySenseId(
   senseId: string,
-  options?: { userId?: string | null; displayWord?: string },
+  options?: { userId?: UserIdInput; displayWord?: string },
 ): Promise<DictionaryLookupResult> {
   const trimmedSenseId = senseId.trim();
   if (!trimmedSenseId) {
     throw new Error("senseId query parameter is required");
   }
 
-  const result = await fetchDictionaryEntryRowBySenseId(trimmedSenseId);
+  const result = await fetchDictionaryEntryRowBySenseId(
+    trimmedSenseId,
+    options?.userId,
+  );
   if (!result) {
     throw new Error("Dictionary sense not found");
   }
@@ -567,23 +581,10 @@ export async function lookupDictionaryEntryBySenseId(
     result.entry.lemma.trim() ||
     trimmedSenseId;
 
-  let saved: boolean | undefined;
-  if (options?.userId) {
-    try {
-      saved = await isDictionaryEntrySavedByUser(options.userId, result.entry.id);
-    } catch (err) {
-      console.error(
-        "user_vocabulary saved check failed — run migrations/20250614_user_vocabulary.sql",
-        err,
-      );
-      saved = false;
-    }
-  }
-
   return buildLookupResult(
     result.entry,
     result.senses,
     displayWord,
-    saved,
+    result.saved,
   );
 }

@@ -20,12 +20,17 @@ export async function GET(req: Request) {
       );
     }
 
-    const user = await getCurrentUser();
+    // Resolve the session alongside the dictionary queries instead of before
+    // them; it's only needed for the saved check. A failure still surfaces
+    // (as a 500) wherever the id is awaited.
+    const userId = getCurrentUser().then((user) => user?.id ?? null);
+    // Not every path awaits it (e.g. 404); keep a rejection from going unhandled.
+    userId.catch(() => {});
 
     if (id) {
       try {
         const result = await lookupDictionaryEntryById(id, {
-          userId: user?.id ?? null,
+          userId,
           displayWord: word,
         });
 
@@ -51,7 +56,7 @@ export async function GET(req: Request) {
     if (senseId) {
       try {
         const result = await lookupDictionaryEntryBySenseId(senseId, {
-          userId: user?.id ?? null,
+          userId,
           displayWord: word,
         });
 
@@ -75,7 +80,7 @@ export async function GET(req: Request) {
     }
 
     const result = await lookupDictionaryWord(word!, "en", {
-      userId: user?.id ?? null,
+      userId,
     });
 
     return NextResponse.json(result, {
