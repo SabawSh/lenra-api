@@ -6,18 +6,21 @@
  * order id as the developer payload, then sends the purchase token here.
  * Nothing is granted until Bazaar's own server confirms the token.
  *
- * Every call to Bazaar lives in this file. The endpoint shape and the header
- * below follow Bazaar's developer API v2; confirm them against the panel
- * (pishkhan.cafebazaar.ir → API) before going live. BAZAAR_API_BASE_URL
- * overrides the host for testing.
+ * Every call to Bazaar lives in this file. It follows Bazaar's developer API
+ * v2 (developers.cafebazaar.ir → In-app Billing → API): OAuth 2.0 with a
+ * client made in the panel (Developer API → New Client). A one-time manual
+ * authorize step yields a refresh token; the server trades it for short-lived
+ * access tokens (about an hour) and sends one with each validate call.
+ * BAZAAR_API_BASE_URL overrides the host for testing.
  */
 import type { BitpayPlanKey } from "@/lib/payments/plans";
 import { BITPAY_PLAN_KEYS } from "@/lib/payments/plans";
 
 const DEFAULT_BASE_URL = "https://pardakht.cafebazaar.ir/devapi/v2";
 const DEFAULT_PACKAGE_NAME = "ir.lenra.app";
-const API_SECRET_HEADER = "CAFEBAZAAR-PISHKHAN-API-SECRET";
 const REQUEST_TIMEOUT_MS = 10_000;
+/** Refresh this long before Bazaar's stated expiry, to absorb clock skew. */
+const TOKEN_EXPIRY_MARGIN_MS = 60_000;
 
 /** Default product ids; must match the in-app products defined in the panel. */
 const DEFAULT_SKUS: Record<BitpayPlanKey, string> = {
@@ -37,8 +40,26 @@ function env(name: string): string | null {
   return value ? value : null;
 }
 
+interface BazaarCredentials {
+  clientId: string;
+  clientSecret: string;
+  refreshToken: string;
+}
+
+function credentials(): BazaarCredentials | null {
+  const clientId = env("BAZAAR_CLIENT_ID");
+  const clientSecret = env("BAZAAR_CLIENT_SECRET");
+  const refreshToken = env("BAZAAR_REFRESH_TOKEN");
+  if (!clientId || !clientSecret || !refreshToken) return null;
+  return { clientId, clientSecret, refreshToken };
+}
+
 export function isBazaarConfigured(): boolean {
-  return env("BAZAAR_API_SECRET") !== null;
+  return credentials() !== null;
+}
+
+function baseUrl(): string {
+  return (env("BAZAAR_API_BASE_URL") ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
 }
 
 export function getBazaarPackageName(): string {
@@ -94,43 +115,131 @@ export function parseBazaarPurchase(body: unknown): BazaarPurchase | null {
 
 type FetchLike = (input: string, init: RequestInit) => Promise<Response>;
 
+type TokenResult = { ok: true; token: string } | { ok: false; reason: string };
+
+let cachedToken: { token: string; expiresAt: number } | null = null;
+let pendingToken: Promise<TokenResult> | null = null;
+
+/** Test hook: forget any cached access token. */
+export function resetBazaarTokenCache(): void {
+  cachedToken = null;
+  pendingToken = null;
+}
+
+async function requestAccessToken(
+  creds: BazaarCredentials,
+  fetchImpl: FetchLike,
+): Promise<TokenResult> {
+  let res: Response;
+  try {
+    res = await fetchImpl(`${baseUrl()}/auth/token/`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        accept: "application/json",
+      },
+      body: new URLSearchParams({
+        grant_type: "refresh_token",
+        client_id: creds.clientId,
+        client_secret: creds.clientSecret,
+        refresh_token: creds.refreshToken,
+      }).toString(),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+  } catch (error) {
+    return { ok: false, reason: error instanceof Error ? error.name : "network_error" };
+  }
+  let body: unknown = null;
+  try {
+    body = await res.json();
+  } catch {
+    // handled below
+  }
+  const raw = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
+  if (!res.ok || typeof raw.access_token !== "string" || !raw.access_token) {
+    const error = typeof raw.error === "string" ? raw.error : `status_${res.status}`;
+    return { ok: false, reason: `token_${error}` };
+  }
+  // Docs say seconds (3600), but the live API has answered 3600000; never
+  // trust a token for more than an hour. A rejected token is refreshed anyway.
+  const expiresInSec = Math.min(toIntOrNull(raw.expires_in) ?? 3600, 3600);
+  cachedToken = {
+    token: raw.access_token,
+    expiresAt: Date.now() + Math.max(0, expiresInSec * 1000 - TOKEN_EXPIRY_MARGIN_MS),
+  };
+  return { ok: true, token: raw.access_token };
+}
+
+/** A valid access token, refreshed when it is about to expire. */
+async function getAccessToken(
+  creds: BazaarCredentials,
+  fetchImpl: FetchLike,
+): Promise<TokenResult> {
+  if (cachedToken && cachedToken.expiresAt > Date.now()) {
+    return { ok: true, token: cachedToken.token };
+  }
+  // One refresh at a time; concurrent verify calls share it.
+  pendingToken ??= requestAccessToken(creds, fetchImpl).finally(() => {
+    pendingToken = null;
+  });
+  return pendingToken;
+}
+
 /** Asks Bazaar whether a purchase token is a real purchase of this product. */
 export async function validateBazaarPurchase(
   params: { productId: string; purchaseToken: string },
   fetchImpl: FetchLike = fetch,
 ): Promise<BazaarValidateResult> {
-  const secret = env("BAZAAR_API_SECRET");
-  if (!secret) return { kind: "unavailable", reason: "not_configured" };
+  const creds = credentials();
+  if (!creds) return { kind: "unavailable", reason: "not_configured" };
 
-  const base = (env("BAZAAR_API_BASE_URL") ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
-  const url =
-    `${base}/api/validate/${encodeURIComponent(getBazaarPackageName())}` +
+  const path =
+    `${baseUrl()}/api/validate/${encodeURIComponent(getBazaarPackageName())}` +
     `/inapp/${encodeURIComponent(params.productId)}` +
     `/purchases/${encodeURIComponent(params.purchaseToken)}/`;
 
-  let res: Response;
-  try {
-    res = await fetchImpl(url, {
-      method: "GET",
-      headers: { [API_SECRET_HEADER]: secret, accept: "application/json" },
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
-  } catch (error) {
-    return {
-      kind: "unavailable",
-      reason: error instanceof Error ? error.name : "network_error",
-    };
+  let res: Response | null = null;
+  // A second try only when Bazaar rejects a cached token (revoked or expired early).
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const token = await getAccessToken(creds, fetchImpl);
+    if (!token.ok) return { kind: "unavailable", reason: token.reason };
+    try {
+      res = await fetchImpl(`${path}?access_token=${encodeURIComponent(token.token)}`, {
+        method: "GET",
+        headers: { accept: "application/json" },
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+    } catch (error) {
+      return {
+        kind: "unavailable",
+        reason: error instanceof Error ? error.name : "network_error",
+      };
+    }
+    if (res.status !== 401 && res.status !== 403) break;
+    cachedToken = null;
   }
+  if (!res) return { kind: "unavailable", reason: "no_response" };
 
-  if (res.status === 404) return { kind: "not_found" };
-  if (!res.ok) return { kind: "unavailable", reason: `bazaar_status_${res.status}` };
-
-  let body: unknown;
+  let body: unknown = null;
   try {
     body = await res.json();
   } catch {
-    return { kind: "unavailable", reason: "invalid_json" };
+    if (res.ok) return { kind: "unavailable", reason: "invalid_json" };
   }
+
+  if (!res.ok) {
+    const error =
+      typeof body === "object" && body !== null
+        ? (body as Record<string, unknown>).error
+        : undefined;
+    // Bazaar: a purchase is surely not made only when error is "not_found".
+    if (res.status === 404 && error === "not_found") return { kind: "not_found" };
+    return {
+      kind: "unavailable",
+      reason: `bazaar_status_${res.status}${typeof error === "string" ? `_${error}` : ""}`,
+    };
+  }
+
   const purchase = parseBazaarPurchase(body);
   if (!purchase) return { kind: "unavailable", reason: "invalid_response" };
   return { kind: "ok", purchase };
