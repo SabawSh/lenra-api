@@ -83,6 +83,65 @@ export const paths: Paths = {
       },
     },
   },
+  "/api/payments/bazaar/start": {
+    post: {
+      tags: ["Payments"],
+      summary: "Start a Cafe Bazaar in-app purchase",
+      description:
+        "Bazaar build of the Android app only. Creates a pending order and returns the Bazaar product id plus the developer payload (the order id) to pass to Poolakey. Discount codes do not apply.",
+      security: sessionSecurity,
+      requestBody: {
+        required: true,
+        content: {
+          "application/json": {
+            schema: {
+              type: "object",
+              required: ["plan"],
+              properties: { plan: { type: "string", enum: ["monthly", "every6Months", "yearly"] } },
+            },
+          },
+        },
+      },
+      responses: {
+        "200": { description: "`{ ok, orderId, productId, payload }`" },
+        "400": { description: "Invalid JSON or plan" },
+        ...unauthorized,
+        "503": { description: "Bazaar billing is not configured on this server" },
+      },
+    },
+  },
+  "/api/payments/bazaar/verify": {
+    post: {
+      tags: ["Payments"],
+      summary: "Verify a Cafe Bazaar purchase and activate the plan",
+      description:
+        "Checks the purchase token with Bazaar's server; the developer payload must be the order id. Idempotent for the same token (`alreadyPaid: true`). The app consumes the purchase only after `ok: true`, and keeps it to retry on 502.",
+      security: sessionSecurity,
+      requestBody: {
+        required: true,
+        content: {
+          "application/json": {
+            schema: {
+              type: "object",
+              required: ["orderId", "purchaseToken"],
+              properties: {
+                orderId: { type: "string", format: "uuid" },
+                purchaseToken: { type: "string", minLength: 4, maxLength: 255 },
+              },
+            },
+          },
+        },
+      },
+      responses: {
+        "200": { description: "`{ ok: true, alreadyPaid, plan, expiresAt }`" },
+        "400": { description: "Invalid input, purchase_not_found, refunded or payload_mismatch" },
+        ...unauthorized,
+        "404": { description: "Order not found for this user" },
+        "409": { description: "Token already used for another order, or order paid with another token" },
+        "502": { description: "Bazaar did not answer; retry later" },
+      },
+    },
+  },
   "/api/auth/me": {
     get: {
       tags: ["Auth"],

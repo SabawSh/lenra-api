@@ -106,7 +106,7 @@ export async function getSignupSourcesReport(): Promise<
         SUM(COALESCE(ld.days, 0) >= 2) AS returned,
         SUM(EXISTS (
           SELECT 1 FROM user_subscriptions us
-          WHERE us.user_id = a.user_id AND us.source = 'bitpay'
+          WHERE us.user_id = a.user_id AND us.source IN ('bitpay', 'bazaar')
         )) AS paid
       FROM user_acquisition a
       LEFT JOIN (

@@ -460,6 +460,16 @@ export const lenraRoutes: LenraRouteEntry[] = [
     load: () => import("../../api-routes/pages/try/[partId]/route.js"),
   },
   {
+    urlPattern: "/api/payments/bazaar/start",
+    paramNames: [],
+    load: () => import("../../api-routes/payments/bazaar/start/route.js"),
+  },
+  {
+    urlPattern: "/api/payments/bazaar/verify",
+    paramNames: [],
+    load: () => import("../../api-routes/payments/bazaar/verify/route.js"),
+  },
+  {
     urlPattern: "/api/payments/bitpay/callback",
     paramNames: [],
     load: () => import("../../api-routes/payments/bitpay/callback/route.js"),

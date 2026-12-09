@@ -30,6 +30,15 @@ export async function GET(req: Request) {
   const pricingUrl = (l: string, o: string, params: URLSearchParams) =>
     basePricingUrl(l, o, params, returnTo);
 
+  // The Cafe Bazaar build must sell through Bazaar billing only (store
+  // policy). Its checkout button calls /api/payments/bazaar/*; this catches a
+  // tap before the page hydrated, or any other link to the website gateway.
+  if (/(?:^|\s)LenraStore\/bazaar\b/.test(req.headers.get("user-agent") ?? "")) {
+    return NextResponse.redirect(
+      pricingUrl(locale, origin, new URLSearchParams({ payment: "bazaar_only" })),
+    );
+  }
+
   if (!isBitpayPlanKey(plan)) {
     return NextResponse.redirect(
       pricingUrl(locale, origin, new URLSearchParams({ payment: "invalid_plan" })),

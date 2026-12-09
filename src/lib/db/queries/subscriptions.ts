@@ -230,6 +230,31 @@ export async function grantDiscountSubscription(
   return { subscriptionId, expiresAt };
 }
 
+/**
+ * Activates a plan bought through Cafe Bazaar in-app billing. Extends the
+ * current expiry like a BitPay purchase. Must run inside the transaction
+ * that marks the order paid.
+ */
+export async function grantBazaarSubscription(
+  params: { userId: UserId; planKey: BitpayPlanKey },
+  db: DbExecutor,
+): Promise<{ subscriptionId: string; expiresAt: Date }> {
+  const currentExpiry = await getActiveSubscriptionExpiresAt(params.userId, db);
+  const now = new Date();
+  const base =
+    currentExpiry && currentExpiry.getTime() > now.getTime() ? currentExpiry : now;
+  const expiresAt = new Date(base.getTime() + getPlanDurationMs(params.planKey));
+  const subscriptionId = randomUUID();
+
+  await db.query<ResultSetHeader>(
+    `INSERT INTO user_subscriptions (
+      id, user_id, plan_key, status, source, starts_at, expires_at
+    ) VALUES (?, ?, ?, 'active', 'bazaar', ?, ?)`,
+    [subscriptionId, params.userId, params.planKey, base, expiresAt],
+  );
+  return { subscriptionId, expiresAt };
+}
+
 export const ADMIN_EXTEND_MAX_DAYS = 3650;
 
 /**

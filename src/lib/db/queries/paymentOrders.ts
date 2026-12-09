@@ -1,6 +1,9 @@
 import { randomUUID } from "crypto";
 import { pool, withTransaction } from "@/lib/db/connection";
-import { activateUserSubscription } from "@/lib/db/queries/subscriptions";
+import {
+  activateUserSubscription,
+  grantBazaarSubscription,
+} from "@/lib/db/queries/subscriptions";
 import type { BitpayPlanKey } from "@/lib/payments/plans";
 import { isBitpayPlanKey } from "@/lib/payments/plans";
 import { newFactorId } from "@/lib/payments/orderVerification";
@@ -13,7 +16,7 @@ export interface PaymentOrder {
   id: string;
   userId: UserId;
   planKey: BitpayPlanKey;
-  provider: "bitpay" | "free";
+  provider: "bitpay" | "free" | "bazaar";
   status: PaymentOrderStatus;
   listAmountRial: number;
   discountAmountRial: number;
@@ -28,7 +31,7 @@ interface PaymentOrderRow extends RowDataPacket {
   id: string;
   user_id: string;
   plan_key: string;
-  provider: "bitpay" | "free";
+  provider: "bitpay" | "free" | "bazaar";
   status: PaymentOrderStatus;
   list_amount_rial: number | string;
   discount_amount_rial: number | string;
@@ -255,6 +258,156 @@ export async function completeBitpayOrder(params: {
         [order.discountCodeId],
       );
     }
+
+    return { ok: true, alreadyPaid: false, expiresAt } as const;
+  });
+}
+
+/**
+ * A pending Cafe Bazaar order. Its id is the developer payload the app passes
+ * to Poolakey, which ties the purchase token to this user and plan.
+ * The bazaar_* columns are read only here, so BitPay keeps working on a
+ * database that has not had the Bazaar migration yet.
+ */
+export async function createPendingBazaarOrder(params: {
+  userId: UserId;
+  planKey: BitpayPlanKey;
+  productId: string;
+  amountRial: number;
+}): Promise<{ id: string }> {
+  const id = randomUUID();
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await pool.query<ResultSetHeader>(
+        `INSERT INTO payment_orders (
+          id, user_id, plan_key, provider, status,
+          list_amount_rial, discount_amount_rial, amount_rial, factor_id,
+          bazaar_product_id
+        ) VALUES (?, ?, ?, 'bazaar', 'pending', ?, 0, ?, ?, ?)`,
+        [
+          id,
+          params.userId,
+          params.planKey,
+          params.amountRial,
+          params.amountRial,
+          newFactorId(),
+          params.productId,
+        ],
+      );
+      return { id };
+    } catch (error) {
+      if (mysqlErrno(error) === ER_DUP_ENTRY && attempt < 3) continue;
+      throw error;
+    }
+  }
+}
+
+export interface BazaarOrderInfo {
+  order: PaymentOrder;
+  productId: string | null;
+  purchaseToken: string | null;
+}
+
+interface BazaarColumnsRow extends RowDataPacket {
+  bazaar_product_id: string | null;
+  bazaar_purchase_token: string | null;
+}
+
+export async function getBazaarOrder(
+  orderId: string,
+): Promise<BazaarOrderInfo | null> {
+  const order = await getPaymentOrder(orderId);
+  if (!order || order.provider !== "bazaar") return null;
+  const [rows] = await pool.query<BazaarColumnsRow[]>(
+    `SELECT bazaar_product_id, bazaar_purchase_token
+     FROM payment_orders WHERE id = ? LIMIT 1`,
+    [orderId],
+  );
+  return {
+    order,
+    productId: rows[0]?.bazaar_product_id ?? null,
+    purchaseToken: rows[0]?.bazaar_purchase_token ?? null,
+  };
+}
+
+export async function markBazaarOrderFailed(orderId: string): Promise<void> {
+  await pool.query<ResultSetHeader>(
+    `UPDATE payment_orders SET status = 'failed'
+     WHERE id = ? AND status = 'pending' AND provider = 'bazaar'`,
+    [orderId],
+  );
+}
+
+export type CompleteBazaarOrderResult =
+  | { ok: true; expiresAt: Date; alreadyPaid: boolean }
+  | { ok: false; reason: "not_found" | "token_mismatch" | "token_reused" };
+
+/**
+ * Marks a Bazaar order paid with a purchase token Bazaar has confirmed, and
+ * activates its plan, in one transaction. The order row is locked, so two
+ * verify calls cannot grant twice. A token can pay for one order only
+ * (also enforced by a unique key).
+ */
+export async function completeBazaarOrder(params: {
+  orderId: string;
+  purchaseToken: string;
+}): Promise<CompleteBazaarOrderResult> {
+  return withTransaction(async (conn) => {
+    type LockedRow = PaymentOrderRow & {
+      bazaar_purchase_token: string | null;
+      subscription_id: string | null;
+    };
+    const [rows] = await conn.query<LockedRow[]>(
+      `SELECT ${ORDER_COLUMNS}, bazaar_purchase_token, subscription_id
+       FROM payment_orders WHERE id = ? FOR UPDATE`,
+      [params.orderId],
+    );
+    const row = rows[0];
+    const order = row ? mapOrder(row) : null;
+    if (!row || !order || order.provider !== "bazaar") {
+      return { ok: false, reason: "not_found" } as const;
+    }
+
+    if (order.status === "paid") {
+      if (row.bazaar_purchase_token !== params.purchaseToken) {
+        return { ok: false, reason: "token_mismatch" } as const;
+      }
+      const [subRows] = await conn.query<
+        (RowDataPacket & { expires_at: Date | string })[]
+      >(`SELECT expires_at FROM user_subscriptions WHERE id = ? LIMIT 1`, [
+        row.subscription_id,
+      ]);
+      const raw = subRows[0]?.expires_at;
+      return {
+        ok: true,
+        alreadyPaid: true,
+        expiresAt: raw ? new Date(raw) : new Date(),
+      } as const;
+    }
+
+    const [reused] = await conn.query<RowDataPacket[]>(
+      `SELECT 1 FROM payment_orders
+       WHERE bazaar_purchase_token = ? AND id <> ? LIMIT 1`,
+      [params.purchaseToken, order.id],
+    );
+    if (reused.length > 0) {
+      return { ok: false, reason: "token_reused" } as const;
+    }
+
+    // A failed order can still be completed: Bazaar may confirm the token on
+    // a later attempt (e.g. its API was down the first time).
+    const { subscriptionId, expiresAt } = await grantBazaarSubscription(
+      { userId: order.userId, planKey: order.planKey },
+      conn,
+    );
+
+    await conn.query<ResultSetHeader>(
+      `UPDATE payment_orders
+       SET status = 'paid', bazaar_purchase_token = ?,
+           subscription_id = ?, paid_at = UTC_TIMESTAMP(3)
+       WHERE id = ?`,
+      [params.purchaseToken, subscriptionId, order.id],
+    );
 
     return { ok: true, alreadyPaid: false, expiresAt } as const;
   });
