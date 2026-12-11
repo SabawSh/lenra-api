@@ -150,6 +150,11 @@ export const lenraRoutes: LenraRouteEntry[] = [
     load: () => import("../../api-routes/auth/sign-out/route.js"),
   },
   {
+    urlPattern: "/api/client-errors",
+    paramNames: [],
+    load: () => import("../../api-routes/client-errors/route.js"),
+  },
+  {
     urlPattern: "/api/cron/push-reminders",
     paramNames: [],
     load: () => import("../../api-routes/cron/push-reminders/route.js"),
@@ -333,6 +338,11 @@ export const lenraRoutes: LenraRouteEntry[] = [
     urlPattern: "/api/pages/admin/analytics/search-console",
     paramNames: [],
     load: () => import("../../api-routes/pages/admin/analytics/search-console/route.js"),
+  },
+  {
+    urlPattern: "/api/pages/admin/client-errors",
+    paramNames: [],
+    load: () => import("../../api-routes/pages/admin/client-errors/route.js"),
   },
   {
     urlPattern: "/api/pages/admin/media-videos",

@@ -9,6 +9,10 @@ import {
   type AdminAuditEntry,
 } from "@/lib/db/queries/adminAuditLog";
 import { getUserById, type User } from "@/lib/db/queries/users";
+import {
+  listClientErrorsForUser,
+  type UserClientError,
+} from "@/lib/db/queries/clientErrors";
 import { isSiteMediaAdmin } from "@/lib/auth/siteAdmin";
 import { getUserMembership, type Membership } from "@/lib/payments/access";
 import {
@@ -126,6 +130,8 @@ export type AdminUserDetail = {
     pageUrl: string | null;
     createdAt: Date;
   }>;
+  /** Browser / app errors (`client_errors`), newest first. */
+  clientErrors: UserClientError[];
   adminActions: AdminAuditEntry[];
   timeline: AdminTimelinePage;
 };
@@ -508,6 +514,7 @@ export async function getAdminUserDetail(
     push,
     [notif],
     bugReports,
+    clientErrors,
     adminActions,
     membership,
     timeline,
@@ -612,6 +619,7 @@ export async function getAdminUserDetail(
       ),
       [],
     ),
+    optional(listClientErrorsForUser(userId, 50), [] as UserClientError[]),
     listAdminAuditForUser(userId),
     getUserMembership(user),
     getAdminUserTimeline(userId, null),
@@ -721,6 +729,7 @@ export async function getAdminUserDetail(
       pageUrl: r.page_url,
       createdAt: r.created_at,
     })),
+    clientErrors,
     adminActions,
     timeline,
   };
