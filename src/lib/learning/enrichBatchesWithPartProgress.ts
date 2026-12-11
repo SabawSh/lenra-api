@@ -3,9 +3,15 @@
  * Do not use resume `startPart` as a completion proxy.
  *
  * One materialized-parts + progress query for the whole page.
- * Batches without a stored blueprint stay at 0 / catalog clipCount —
- * do not rematerialize the grid on the sections page.
+ * Batches without a stored blueprint use the story-order slice (the same
+ * fallback the batch preview uses) — never rematerialize on the sections page.
+ * Blueprints are deleted when they go stale and only rebuilt when that batch
+ * is played again, so a finished batch must not read as 0 in the meantime.
  */
+import {
+  getEpisodePartsOrderMeta,
+  getVideoPartsOrderMeta,
+} from "@/lib/db/parts";
 import { listProgressSliceForParts } from "@/lib/db/queries/userPartProgress";
 import {
   listAtomicPartIdsBySectionIds,
@@ -141,6 +147,22 @@ export async function enrichBatchesWithPartProgress(params: {
         VISIBLE_UNITS_PER_SECTION,
       );
       if (ids.length > 0) partIdsBySection.set(header.sectionIndex, ids);
+    }
+
+    const missing = params.batches.filter(
+      (b) => !partIdsBySection.has(b.sectionIndex),
+    );
+    if (missing.length > 0) {
+      const order = episodeId
+        ? await getEpisodePartsOrderMeta(episodeId)
+        : await getVideoPartsOrderMeta(params.videoId);
+      for (const batch of missing) {
+        const start = (batch.sectionIndex - 1) * VISIBLE_UNITS_PER_SECTION;
+        const ids = order
+          .slice(start, start + VISIBLE_UNITS_PER_SECTION)
+          .map((p) => p.id);
+        if (ids.length > 0) partIdsBySection.set(batch.sectionIndex, ids);
+      }
     }
   }
 
