@@ -68,6 +68,30 @@ function mapRowToCamel(
   };
 }
 
+/**
+ * Up to `limit` clips the user has practised (solved or skipped), oldest first.
+ * Backs the free-clip allowance: each row is one clip used.
+ */
+export async function listPractisedPartIds(
+  userId: UserId,
+  limit: number,
+): Promise<string[]> {
+  const n = Math.max(0, Math.floor(limit));
+  if (n === 0) return [];
+  type R = RowDataPacket & { part_id: string };
+  const [rows] = await pool.execute<R[]>(
+    `
+    SELECT CAST(part_id AS CHAR) AS part_id
+    FROM user_part_progress
+    WHERE user_id = ?
+    ORDER BY id ASC
+    LIMIT ${n}
+    `,
+    [userId],
+  );
+  return rows.map((x) => String(x.part_id));
+}
+
 export async function listCompletedPartIdsAmong(
   userId: UserId,
   partIds: string[],

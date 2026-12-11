@@ -3,43 +3,43 @@ import {
   getActiveSubscription,
   getActiveSubscriptionExpiresAt,
 } from "@/lib/db/queries/subscriptions";
+import { listPractisedPartIds } from "@/lib/db/queries/userPartProgress";
 import type { User } from "@/lib/db/queries/users";
 import { cache } from "react";
+import {
+  freeClipLimit,
+  freeClipUsage,
+  getTrialEndsAt,
+  hasFreeClipsLeft,
+  isWithinFreeTrial,
+  type FreeClipUsage,
+} from "./trialRules";
 
-const DEFAULT_TRIAL_DAYS = 30;
-
-function toDate(value: Date | string | number): Date {
-  if (value instanceof Date) return value;
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) {
-    throw new Error("Invalid date value");
-  }
-  return parsed;
-}
-
-/** Free-trial length in days (`LEARNING_TRIAL_DAYS`, default 30). */
-export function trialDays(): number {
-  const raw = process.env.LEARNING_TRIAL_DAYS?.trim();
-  if (!raw) return DEFAULT_TRIAL_DAYS;
-  const parsed = Number(raw);
-  if (!Number.isInteger(parsed) || parsed < 0) return DEFAULT_TRIAL_DAYS;
-  return parsed;
-}
-
-export function getTrialEndsAt(createdAt: Date | string | number): Date {
-  const days = trialDays();
-  const created = toDate(createdAt);
-  return new Date(created.getTime() + days * 24 * 60 * 60 * 1000);
-}
-
-export function isWithinFreeTrial(
-  createdAt: Date | string | number,
-  now: Date = new Date(),
-): boolean {
-  return now.getTime() < getTrialEndsAt(createdAt).getTime();
-}
+export {
+  freeClipLimit,
+  getTrialEndsAt,
+  hasFreeClipsLeft,
+  isWithinFreeTrial,
+  trialDays,
+  trialSignupCutoff,
+  type FreeClipUsage,
+} from "./trialRules";
 
 const getCachedActiveSubscriptionExpiresAt = cache(getActiveSubscriptionExpiresAt);
+const getCachedActiveSubscription = cache(getActiveSubscription);
+
+const loadFreeClipUsage = cache(async (userId: string): Promise<FreeClipUsage> => {
+  const limit = freeClipLimit();
+  return freeClipUsage(limit, await listPractisedPartIds(userId, limit));
+});
+
+/** Plan, timed trial or admin: learning is open and clips are not counted. */
+async function hasUnmeteredAccess(user: User): Promise<boolean> {
+  if (isSiteMediaAdmin(user)) return true;
+  if (isWithinFreeTrial(user.createdAt)) return true;
+  const expiresAt = await getCachedActiveSubscriptionExpiresAt(user.id);
+  return expiresAt !== null && new Date(expiresAt).getTime() > Date.now();
+}
 
 export type MembershipTier = "premium" | "trial" | "free";
 
@@ -49,32 +49,33 @@ export type Membership = {
   expiresAt: string | null;
   trialEndsAt: string;
   memberSince: string;
+  /** Free-clip allowance; null with a plan, a timed trial or for admins. */
+  freeClips: FreeClipUsage | null;
 };
-
-const getCachedActiveSubscription = cache(getActiveSubscription);
 
 export async function getUserMembership(user: User): Promise<Membership> {
   const subscription = await getCachedActiveSubscription(user.id);
-  const trialEndsAt = getTrialEndsAt(user.createdAt);
   const tier: MembershipTier = subscription
     ? "premium"
     : isWithinFreeTrial(user.createdAt)
       ? "trial"
       : "free";
+  const freeClips =
+    tier === "free" && !isSiteMediaAdmin(user)
+      ? await loadFreeClipUsage(user.id)
+      : null;
   return {
     tier,
     planKey: subscription?.planKey ?? null,
     expiresAt: subscription?.expiresAt.toISOString() ?? null,
-    trialEndsAt: trialEndsAt.toISOString(),
-    memberSince: toDate(user.createdAt).toISOString(),
+    trialEndsAt: getTrialEndsAt(user.createdAt).toISOString(),
+    memberSince: new Date(user.createdAt).toISOString(),
+    freeClips,
   };
 }
 
+/** Plan, timed trial, admin, or free clips still left. */
 export async function userCanAccessLearning(user: User): Promise<boolean> {
-  if (isSiteMediaAdmin(user)) return true;
-  if (isWithinFreeTrial(user.createdAt)) return true;
-  const expiresAt = await getCachedActiveSubscriptionExpiresAt(user.id);
-  return (
-    expiresAt !== null && toDate(expiresAt).getTime() > Date.now()
-  );
+  if (await hasUnmeteredAccess(user)) return true;
+  return hasFreeClipsLeft(await loadFreeClipUsage(user.id));
 }
