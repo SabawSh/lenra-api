@@ -13,6 +13,10 @@ import {
   listClientErrorsForUser,
   type UserClientError,
 } from "@/lib/db/queries/clientErrors";
+import {
+  listFrictionClipsForUser,
+  type AdminFrictionClip,
+} from "@/lib/db/queries/learningFrictionEvents";
 import { isSiteMediaAdmin } from "@/lib/auth/siteAdmin";
 import { getUserMembership, type Membership } from "@/lib/payments/access";
 import {
@@ -132,6 +136,8 @@ export type AdminUserDetail = {
   }>;
   /** Browser / app errors (`client_errors`), newest first. */
   clientErrors: UserClientError[];
+  /** Clips the learner struggled on (`learning_friction_events`, 90 days). */
+  frictionClips: AdminFrictionClip[];
   adminActions: AdminAuditEntry[];
   timeline: AdminTimelinePage;
 };
@@ -515,6 +521,7 @@ export async function getAdminUserDetail(
     [notif],
     bugReports,
     clientErrors,
+    frictionClips,
     adminActions,
     membership,
     timeline,
@@ -620,6 +627,7 @@ export async function getAdminUserDetail(
       [],
     ),
     optional(listClientErrorsForUser(userId, 50), [] as UserClientError[]),
+    optional(listFrictionClipsForUser(userId), [] as AdminFrictionClip[]),
     listAdminAuditForUser(userId),
     getUserMembership(user),
     getAdminUserTimeline(userId, null),
@@ -730,6 +738,7 @@ export async function getAdminUserDetail(
       createdAt: r.created_at,
     })),
     clientErrors,
+    frictionClips,
     adminActions,
     timeline,
   };

@@ -350,6 +350,11 @@ export const lenraRoutes: LenraRouteEntry[] = [
     load: () => import("../../api-routes/pages/admin/client-errors/route.js"),
   },
   {
+    urlPattern: "/api/pages/admin/learning-friction",
+    paramNames: [],
+    load: () => import("../../api-routes/pages/admin/learning-friction/route.js"),
+  },
+  {
     urlPattern: "/api/pages/admin/media-videos",
     paramNames: [],
     load: () => import("../../api-routes/pages/admin/media-videos/route.js"),
