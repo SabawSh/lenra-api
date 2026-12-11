@@ -240,6 +240,11 @@ export const lenraRoutes: LenraRouteEntry[] = [
     load: () => import("../../api-routes/last-seen/season/route.js"),
   },
   {
+    urlPattern: "/api/learning-events",
+    paramNames: [],
+    load: () => import("../../api-routes/learning-events/route.js"),
+  },
+  {
     urlPattern: "/api/learning/advance-resume",
     paramNames: [],
     load: () => import("../../api-routes/learning/advance-resume/route.js"),

@@ -39,6 +39,9 @@ import {
   nextResumeAfterCompletion,
 } from "@/lib/db/learningResume";
 import { isContentIdParam } from "@/lib/ids/contentId";
+import { isMissingTableError } from "@/lib/db/queries/adminAuditLog";
+import { insertFrictionEvents } from "@/lib/db/queries/learningFrictionEvents";
+import { skipFrictionDetail } from "@/lib/learningFriction/frictionEventInput";
 import { NextResponse } from "next/server";
 import { runAfterResponse } from "@/lib/runAfterResponse";
 
@@ -59,6 +62,11 @@ type PerformanceBody = {
   episodeId?: string;
   /** Review sessions must not advance the Continue Learning pointer. */
   reviewMode?: boolean;
+  /**
+   * On a skip: what happened on the clip this session (`failedTries`,
+   * `msOnClip`, `inputMode`). Only used for the admin stuck-learners report.
+   */
+  skipSession?: unknown;
 };
 
 function normalizePerformanceRaw(
@@ -234,6 +242,41 @@ export async function POST(req: Request) {
         : {}),
       xpEarned,
     });
+
+    if (skipped) {
+      // For the admin "stuck learners" report. Never blocks or fails the save.
+      runAfterResponse(async () => {
+        try {
+          await insertFrictionEvents({
+            userId: user.id,
+            platform: null,
+            events: [
+              {
+                type: "clip_skipped",
+                partId,
+                videoId:
+                  typeof body.videoId === "string" &&
+                  isContentIdParam(body.videoId)
+                    ? body.videoId
+                    : null,
+                sectionIndex: sessionPlacement?.sessionSectionIndex ?? null,
+                detail: skipFrictionDetail({
+                  priorAttempts: previousAttempts,
+                  priorWrongMoves: previousWrongMoves,
+                  wasCompleted: wasAlreadyCompleted,
+                  reviewMode: body.reviewMode === true,
+                  session: body.skipSession,
+                }),
+              },
+            ],
+          });
+        } catch (err) {
+          if (!isMissingTableError(err)) {
+            console.error("[performance] skip friction event failed", err);
+          }
+        }
+      });
+    }
 
     const companionIds = Array.isArray(body.companionPartIds)
       ? body.companionPartIds.filter(
