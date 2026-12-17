@@ -6,6 +6,7 @@ import {
 } from "@/lib/db/pushSubscriptions";
 import type { PushNotificationPayload } from "@/lib/push/types";
 
+import { isNativePushEndpoint, sendNativePush } from "./fcmNative";
 import { pushLog } from "./logger";
 import { sendWebPush } from "./webPush";
 
@@ -48,10 +49,14 @@ export async function sendPushToUser(
 
   await Promise.all(
     subs.map(async (sub) => {
-      const result = await sendWebPush(
-        { endpoint: sub.endpoint, p256dh: sub.p256dh, auth: sub.auth },
-        payload,
-      );
+      // The Android app's device tokens (fcmNative.ts) sit next to Web Push
+      // subscriptions; each goes through its own push service.
+      const result = isNativePushEndpoint(sub.endpoint)
+        ? await sendNativePush(sub.endpoint, payload)
+        : await sendWebPush(
+            { endpoint: sub.endpoint, p256dh: sub.p256dh, auth: sub.auth },
+            payload,
+          );
       if (result.ok) {
         sent += 1;
         return;
