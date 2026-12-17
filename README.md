@@ -11,7 +11,11 @@ src/
   helper/         ← shared utilities used by lib
   types/          ← TypeScript schema types
   routes/         ← Hono server (dispatch, Swagger, health)
+migrations/       ← MySQL migrations (YYYYMMDD_name.sql), applied by hand
+schema.sql        ← full MySQL DDL reference
 ```
+
+Migrations are **not** run by deploys. Apply a new one by hand against the production database (`mysql … < migrations/<file>.sql`), then update `schema.sql` to match.
 
 Browse **`src/api-routes/auth/phone/start/route.ts`** — same paths as public `/api/...`.
 
