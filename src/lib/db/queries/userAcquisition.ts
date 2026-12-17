@@ -141,3 +141,71 @@ export async function getSignupSourcesReport(): Promise<
     paid: Number(row.paid ?? 0),
   }));
 }
+
+/** Where one account came from, for the admin user profile. */
+export type AdminUserAcquisition = {
+  channel: string;
+  platform: string | null;
+  signupMethod: string | null;
+  utmSource: string | null;
+  utmMedium: string | null;
+  utmCampaign: string | null;
+  utmContent: string | null;
+  refCode: string | null;
+  referrerDomain: string | null;
+  landingPath: string | null;
+  /** First visit that led to the signup (may be earlier than createdAt). */
+  touchedAt: Date | null;
+  createdAt: Date;
+};
+
+/** The account's signup source, or null (no row, or before the migration). */
+export async function getUserAcquisition(
+  userId: string,
+): Promise<AdminUserAcquisition | null> {
+  if (!(await hasUserAcquisitionTable())) return null;
+
+  type Row = RowDataPacket & {
+    channel: string;
+    platform: string | null;
+    signup_method: string | null;
+    utm_source: string | null;
+    utm_medium: string | null;
+    utm_campaign: string | null;
+    utm_content: string | null;
+    ref_code: string | null;
+    referrer_domain: string | null;
+    landing_path: string | null;
+    touched_at: Date | null;
+    created_at: Date;
+  };
+
+  const [rows] = await pool.query<Row[]>(
+    `
+      SELECT channel, platform, signup_method, utm_source, utm_medium,
+             utm_campaign, utm_content, ref_code, referrer_domain,
+             landing_path, touched_at, created_at
+      FROM user_acquisition
+      WHERE user_id = ?
+      LIMIT 1
+    `,
+    [userId],
+  );
+  const row = rows[0];
+  if (!row) return null;
+
+  return {
+    channel: String(row.channel),
+    platform: row.platform,
+    signupMethod: row.signup_method,
+    utmSource: row.utm_source,
+    utmMedium: row.utm_medium,
+    utmCampaign: row.utm_campaign,
+    utmContent: row.utm_content,
+    refCode: row.ref_code,
+    referrerDomain: row.referrer_domain,
+    landingPath: row.landing_path,
+    touchedAt: row.touched_at,
+    createdAt: row.created_at,
+  };
+}

@@ -14,6 +14,10 @@ import {
   type UserClientError,
 } from "@/lib/db/queries/clientErrors";
 import {
+  getUserAcquisition,
+  type AdminUserAcquisition,
+} from "@/lib/db/queries/userAcquisition";
+import {
   listFrictionClipsForUser,
   type AdminFrictionClip,
 } from "@/lib/db/queries/learningFrictionEvents";
@@ -56,6 +60,8 @@ export type AdminUserDetail = {
       createdAt: Date;
     }>;
   };
+  /** Signup source (`user_acquisition`); null for older accounts. */
+  acquisition: AdminUserAcquisition | null;
   learning: {
     xp: number;
     level: number;
@@ -525,6 +531,7 @@ export async function getAdminUserDetail(
     adminActions,
     membership,
     timeline,
+    acquisition,
   ] = await Promise.all([
     optional(
       rows<AuthRow>(
@@ -631,6 +638,7 @@ export async function getAdminUserDetail(
     listAdminAuditForUser(userId),
     getUserMembership(user),
     getAdminUserTimeline(userId, null),
+    optional(getUserAcquisition(userId), null),
   ]);
 
   const minutesByDay = new Map(
@@ -656,6 +664,7 @@ export async function getAdminUserDetail(
 
   return {
     identity: identityOf(user, authMethods),
+    acquisition,
     learning: {
       xp: user.xp,
       level: user.level,
