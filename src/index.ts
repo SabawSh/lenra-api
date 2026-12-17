@@ -10,6 +10,7 @@ import { docsRoutes } from "./routes/docs.js";
 import { healthRoutes } from "./routes/health.js";
 import { lenraApiDispatch } from "./routes/lenra/dispatch.js";
 import { initApiSentry, Sentry } from "@/lib/sentry.js";
+import { startPushReminderLoop } from "@/lib/push/server/scheduler.js";
 
 initApiSentry();
 
@@ -43,6 +44,8 @@ const server = serve({ fetch: app.fetch, port }, (info) => {
   console.log(`  GET /api/openapi`);
   console.log(`  ALL /api/* — Lenra handlers`);
 });
+
+startPushReminderLoop();
 
 async function shutdown(): Promise<void> {
   await new Promise<void>((resolve, reject) => {

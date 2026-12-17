@@ -31,6 +31,8 @@ export type PushSendResult =
       expired: boolean;
       vapidMismatch?: boolean;
       body?: string;
+      /** Status body or network error, shortened. */
+      detail?: string;
     };
 
 export async function sendWebPush(
@@ -61,8 +63,10 @@ export async function sendWebPush(
     };
     const statusCode = err.statusCode;
     const vapidMismatch = statusCode === 401;
-    const expired =
-      statusCode === 404 || statusCode === 410 || (statusCode === 403 && !vapidMismatch);
+    // Only 404/410 mean the subscription is gone. A 403 can be the push
+    // service refusing this server (for example by region), and deleting every
+    // subscription because of it would lose them all; keep them and log.
+    const expired = statusCode === 404 || statusCode === 410;
     pushLog.error("push failed", {
       statusCode,
       vapidMismatch,
@@ -76,6 +80,7 @@ export async function sendWebPush(
       expired,
       vapidMismatch,
       body: err.body,
+      detail: (err.body || err.message || "").slice(0, 300) || undefined,
     };
   }
 }

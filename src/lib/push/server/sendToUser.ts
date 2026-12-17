@@ -14,6 +14,8 @@ export type PushDeliveryError = {
   statusCode?: number;
   vapidMismatch?: boolean;
   expired?: boolean;
+  /** Push service's answer, shortened (for diagnosis). */
+  detail?: string;
 };
 
 export type SendToUserResult = {
@@ -60,6 +62,7 @@ export async function sendPushToUser(
         statusCode: result.statusCode,
         vapidMismatch: result.vapidMismatch,
         expired: result.expired,
+        detail: result.detail,
       });
       if (result.expired) {
         await deletePushSubscriptionById(sub.id);

@@ -530,6 +530,11 @@ export const lenraRoutes: LenraRouteEntry[] = [
     load: () => import("../../api-routes/push/subscribe/route.js"),
   },
   {
+    urlPattern: "/api/push/test",
+    paramNames: [],
+    load: () => import("../../api-routes/push/test/route.js"),
+  },
+  {
     urlPattern: "/api/push/unsubscribe",
     paramNames: [],
     load: () => import("../../api-routes/push/unsubscribe/route.js"),

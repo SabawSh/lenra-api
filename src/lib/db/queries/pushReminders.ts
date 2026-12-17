@@ -10,12 +10,7 @@ export type UserReminderPushCandidate = {
   streakCurrent: number;
 };
 
-function localDateKey(d = new Date()): string {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${y}-${m}-${day}`;
-}
+import { localDateKey } from "@/lib/push/server/reminderTiming";
 
 export { localDateKey };
 
@@ -49,9 +44,9 @@ export async function listUsersForReviewReminderPush(): Promise<
     FROM users u
     INNER JOIN user_notification_settings uns ON uns.user_id = u.id
     INNER JOIN user_reminders ur ON ur.user_id = u.id
-    INNER JOIN push_subscriptions ps ON ps.user_id = u.id
     WHERE uns.push_enabled = 1
       AND uns.review_reminders = 1
+      AND EXISTS (SELECT 1 FROM push_subscriptions ps WHERE ps.user_id = u.id)
       AND ur.due_at >= ? AND ur.due_at < ?
     GROUP BY u.id, u.learning_streak_current
     HAVING due_count > 0
@@ -69,35 +64,45 @@ export async function listUsersForReviewReminderPush(): Promise<
 }
 
 /**
- * Users with an active streak who have not logged learning today (UTC day key on user).
+ * Users who turned on the daily practice reminder (`streak_reminders`) and have
+ * not practised today (no learning time and no XP on today's local day key).
+ * Includes new learners with no streak yet.
  */
-export async function listUsersForStreakReminderPush(): Promise<
-  Pick<UserReminderPushCandidate, "userId" | "streakCurrent">[]
+export async function listUsersForDailyPracticePush(): Promise<
+  Array<{ userId: UserId; streakCurrent: number; dailyGoalMinutes: number }>
 > {
   const todayKey = localDateKey();
 
   type R = RowDataPacket & {
     user_id: UserId;
     streak_current: number;
+    daily_goal_minutes: number | null;
   };
 
   const [rows] = await pool.execute<R[]>(
     `
-    SELECT u.id AS user_id, u.learning_streak_current AS streak_current
+    SELECT u.id AS user_id, u.learning_streak_current AS streak_current,
+           u.daily_goal_minutes
     FROM users u
     INNER JOIN user_notification_settings uns ON uns.user_id = u.id
-    INNER JOIN push_subscriptions ps ON ps.user_id = u.id
     WHERE uns.push_enabled = 1
       AND uns.streak_reminders = 1
-      AND u.learning_streak_current > 0
-      AND (u.last_learning_streak_day_key IS NULL OR u.last_learning_streak_day_key <> ?)
-    GROUP BY u.id, u.learning_streak_current
+      AND EXISTS (SELECT 1 FROM push_subscriptions ps WHERE ps.user_id = u.id)
+      AND NOT EXISTS (
+        SELECT 1 FROM user_daily_learning_time t
+        WHERE t.user_id = u.id AND t.day_key = ? AND t.learning_time_ms > 0
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM user_daily_xp x
+        WHERE x.user_id = u.id AND x.day_key = ? AND x.xp > 0
+      )
     `,
-    [todayKey],
+    [todayKey, todayKey],
   );
 
   return rows.map((r) => ({
     userId: r.user_id,
-    streakCurrent: Number(r.streak_current),
+    streakCurrent: Number(r.streak_current ?? 0),
+    dailyGoalMinutes: Number(r.daily_goal_minutes ?? 0),
   }));
 }

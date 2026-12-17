@@ -23,7 +23,8 @@ function rowToSettings(r: SettingsRow): NotificationSettings {
 const DEFAULT_SETTINGS: NotificationSettings = {
   pushEnabled: false,
   reviewReminders: true,
-  streakReminders: false,
+  // The daily practice reminder: on for anyone who turns on notifications.
+  streakReminders: true,
   marketing: false,
 };
 
