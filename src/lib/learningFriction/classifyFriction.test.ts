@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  EVENT_DELIVERY_GRACE_MS,
   classifyClipEvents,
+  frictionStatus,
   groupClipFriction,
   summarizeMicFriction,
   type RawFrictionEvent,
@@ -116,5 +118,31 @@ describe("summarizeMicFriction", () => {
       { type: "mic_permission_denied", count: 3, users: 2 },
     );
     assert.equal(groups[1]!.platform, "android");
+  });
+});
+
+describe("frictionStatus", () => {
+  const at = (iso: string) => new Date(iso);
+
+  it("is open while the clip was never solved", () => {
+    assert.equal(frictionStatus(null, DAY1), "open");
+    assert.equal(frictionStatus(undefined, DAY1), "open");
+  });
+
+  it("is recovered when solved after the struggle", () => {
+    assert.equal(frictionStatus(at("2026-12-10T10:00:08Z"), DAY1), "recovered");
+  });
+
+  it("is recovered when the solve beat the batched event to the server", () => {
+    // Switched to drag, solved 2 s later, event arrived 4 s after the switch.
+    const eventReceived = at("2026-12-15T18:43:35.622Z");
+    const solved = at("2026-12-15T18:43:33.737Z");
+    assert.equal(frictionStatus(solved, eventReceived), "recovered");
+  });
+
+  it("stays open when the only solve is well before the struggle", () => {
+    const solvedLongBefore = new Date(DAY1.getTime() - EVENT_DELIVERY_GRACE_MS - 1);
+    assert.equal(frictionStatus(solvedLongBefore, DAY1), "open");
+    assert.equal(frictionStatus(at("2026-12-09T10:00:00Z"), DAY1), "open");
   });
 });

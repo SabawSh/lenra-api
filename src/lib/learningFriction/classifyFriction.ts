@@ -223,3 +223,23 @@ export function summarizeMicFriction(
     .map(({ users, ...g }) => ({ ...g, userCount: users.size }))
     .sort((a, b) => b.userCount - a.userCount || b.count - a.count);
 }
+
+/**
+ * The browser batches friction events and sends them a few seconds after the
+ * last one (4 s, or with a beacon when the page hides), and `created_at` is
+ * when the server received them. A learner who switches to drag and solves
+ * the clip within that delay has a solve time just before the event time.
+ * This allowance covers the delay plus a slow network.
+ */
+export const EVENT_DELIVERY_GRACE_MS = 60_000;
+
+/** Solved after the first struggle (allowing for delivery delay), or still open. */
+export function frictionStatus(
+  solvedAt: Date | null | undefined,
+  firstEventAt: Date,
+): "open" | "recovered" {
+  if (!solvedAt) return "open";
+  return solvedAt.getTime() >= firstEventAt.getTime() - EVENT_DELIVERY_GRACE_MS
+    ? "recovered"
+    : "open";
+}

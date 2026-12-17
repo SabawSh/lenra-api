@@ -9,6 +9,7 @@ import type {
   FrictionPlatform,
 } from "@/lib/learningFriction/frictionEventInput";
 import {
+  frictionStatus,
   groupClipFriction,
   summarizeMicFriction,
   type ClipFriction,
@@ -295,7 +296,7 @@ async function enrichClips(rows: ClipFriction[]): Promise<AdminFrictionClip[]> {
       userLabel: labels.get(r.userId) ?? r.userId,
       partText: m?.text ?? null,
       videoName: m?.videoName ?? null,
-      status: solvedOn && solvedOn >= r.firstAt ? "recovered" : "open",
+      status: frictionStatus(solvedOn, r.firstAt),
     };
   });
 }
