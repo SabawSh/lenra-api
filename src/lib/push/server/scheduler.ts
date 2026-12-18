@@ -3,6 +3,13 @@ import {
   listUsersForReviewReminderPush,
 } from "@/lib/db/queries/pushReminders";
 import { tryLogNotificationSent, pruneOldNotificationLogs } from "@/lib/db/pushNotificationLog";
+import {
+  addUserNotification,
+  pruneOldUserNotifications,
+  type UserNotificationKind,
+} from "@/lib/db/userNotifications";
+import type { PushNotificationPayload } from "@/lib/push/types";
+import type { UserId } from "@/types/schema";
 import { isWebPushConfigured } from "./vapid";
 import {
   buildDailyPracticePayload,
@@ -13,6 +20,30 @@ import {
 import { pushLog } from "./logger";
 import { remindersDueAt } from "./reminderTiming";
 import { sendPushToUser } from "./sendToUser";
+
+/**
+ * Every reminder also goes to the in-app list (header bell), even when no
+ * device accepted the push. A failure here must not stop the reminder.
+ */
+async function keepInInbox(
+  userId: UserId,
+  kind: UserNotificationKind,
+  payload: PushNotificationPayload,
+): Promise<void> {
+  try {
+    await addUserNotification({
+      userId,
+      kind,
+      title: payload.title,
+      body: payload.body,
+      deepLink: payload.deepLink ?? null,
+    });
+  } catch (err) {
+    pushLog.error("could not keep reminder in the in-app list", {
+      message: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
 
 export type SchedulerRunResult = {
   reviewUsers: number;
@@ -51,7 +82,9 @@ export async function runPushReminderScheduler(
       if (!(await tryLogNotificationSent(candidate.userId, reviewDigestNotificationKey(candidate.userId)))) {
         continue;
       }
-      const sent = await sendPushToUser(candidate.userId, buildReviewDigestPayload(candidate));
+      const payload = buildReviewDigestPayload(candidate);
+      await keepInInbox(candidate.userId, "review_digest", payload);
+      const sent = await sendPushToUser(candidate.userId, payload);
       if (sent.sent > 0) result.reviewSent += 1;
     }
   }
@@ -63,12 +96,15 @@ export async function runPushReminderScheduler(
       if (!(await tryLogNotificationSent(candidate.userId, dailyPracticeNotificationKey(candidate.userId)))) {
         continue;
       }
-      const sent = await sendPushToUser(candidate.userId, buildDailyPracticePayload(candidate));
+      const payload = buildDailyPracticePayload(candidate);
+      await keepInInbox(candidate.userId, "daily_practice", payload);
+      const sent = await sendPushToUser(candidate.userId, payload);
       if (sent.sent > 0) result.dailySent += 1;
     }
   }
 
   result.prunedLogs = await pruneOldNotificationLogs();
+  await pruneOldUserNotifications();
 
   if (result.reviewSent > 0 || result.dailySent > 0) {
     console.log("[push] reminders sent", result);

@@ -325,6 +325,16 @@ export const lenraRoutes: LenraRouteEntry[] = [
     load: () => import("../../api-routes/movies/[videoId]/sections-state/route.js"),
   },
   {
+    urlPattern: "/api/notifications",
+    paramNames: [],
+    load: () => import("../../api-routes/notifications/route.js"),
+  },
+  {
+    urlPattern: "/api/notifications/read",
+    paramNames: [],
+    load: () => import("../../api-routes/notifications/read/route.js"),
+  },
+  {
     urlPattern: "/api/onboarding",
     paramNames: [],
     load: () => import("../../api-routes/onboarding/route.js"),
